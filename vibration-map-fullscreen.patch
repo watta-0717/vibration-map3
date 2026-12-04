@@ -1,0 +1,2524 @@
+diff --git a/README.md b/README.md
+index 30c6a35..0482e24 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1,34 @@
+-# vibration-map
+\ No newline at end of file
++# 振動検知マップ
++
++バイク（車）の振動を検知して地図に記録し、記録地点に近づくと音声で警告する Web アプリ（PWA）です。
++振動の「頻度」と「大きさ」から作曲AI（Mureka / Suno）で曲を作り、届き次第再生します。
++
++## 機能
++
++- 振動検知と位置の記録（Firestore に保存）
++- 記録地点の 100m 以内で音声警告（警告中は曲を一時停止）
++- 振動から作曲
++  - 頻度：直近 1 分の検知回数（回/分）→ テンポ（80〜160 BPM）、揺れの周波数（Hz）→ 音色
++  - 大きさ：平均と最大の揺れ → 曲調（穏やか / ノリ / 激しい）
++  - 振動を検知すると作曲を依頼し、再生できる URL が届いた時点で再生
++
++## 作曲AIの設定
++
++既定は Mureka の公式 API（`https://api.mureka.ai`）の BGM（インスト）生成です。
++⚙ の「作曲AI」で Suno（互換 API）にも切り替えられます。
++
++1. platform.mureka.ai で API キーを作成する（Web 版の会員・クレジットとは別の、API 用のチャージが必要）
++2. `music-proxy/` を Cloudflare Workers にデプロイする（手順は `music-proxy/README.md`）
++3. アプリ下部の「🎵」を ON → 「⚙」でプロキシ URL（とアプリトークン）を入れて保存
++4. 「今すぐ作曲」で動作確認
++
++自分の端末だけで試す場合は、⚙ の「直接接続」に API キーを入れても動きます（キーはその端末の中だけに保存）。
++
++## ファイル
++
++| ファイル | 内容 |
++|---|---|
++| `index.html` | アプリ本体（地図・振動検知・音声警告・作曲 UI） |
++| `vibe-music.js` | 振動の集計、曲調の決定、作曲AIへの依頼・ポーリング・再生 |
++| `music-proxy/` | API キーを隠すための Cloudflare Worker（Mureka / Suno 両対応） |
++| `sw.js` / `manifest.json` | PWA 設定 |
+diff --git a/index.html b/index.html
+index 1ff2901..19a963b 100644
+--- a/index.html
++++ b/index.html
+@@ -5,12 +5,15 @@
+   <meta charset='utf-8'>
+   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+   <meta name="apple-mobile-web-app-capable" content="yes">
+-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
++  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+   <meta name="apple-mobile-web-app-title" content="振動マップ">
+-  <meta name="theme-color" content="#1a73e8">
++  <meta name="theme-color" content="#05070f">
+   <link rel="manifest" href="/manifest.json">
++  <!-- 【コメント化】地図表示（研究ではアニメーションに置き換え）
+   <link rel='stylesheet' href='https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css' />
+   <script src='https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js'></script>
++  -->
++  <script src="/vibe-visual.js"></script>
+   <script type='module'>
+     import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js';
+     import { getFirestore, collection, addDoc, getDocs, deleteDoc, doc, query, where } from 'https://www.gstatic.com/firebasejs/12.15.0/firebase-firestore.js';
+@@ -54,11 +57,12 @@
+       --gm-yellow: #fbbc04;
+       --car-color: #1a73e8;
+       --bike-color: #e8710a;
+-      --gm-bg: #ffffff;
+-      --gm-surface: #ffffff;
+-      --gm-border: #e0e0e0;
+-      --gm-text: #202124;
+-      --gm-muted: #70757a;
++      /* アニメーションに合わせたダークテーマ（元: #ffffff / #e0e0e0 / #202124 / #70757a） */
++      --gm-bg: #05070f;
++      --gm-surface: #0b0e18;
++      --gm-border: #1f2535;
++      --gm-text: #e8ecf4;
++      --gm-muted: #8a93a8;
+       --safe-bottom: env(safe-area-inset-bottom, 0px);
+     }
+     * { box-sizing: border-box; margin: 0; padding: 0; }
+@@ -73,15 +77,16 @@
+ 
+     /* ===== ヘッダー ===== */
+     .header {
+-      height: 56px;
+-      background: var(--gm-surface);
+-      border-bottom: 1px solid var(--gm-border);
++      position: fixed; top: 0; left: 0; right: 0;
++      height: calc(48px + env(safe-area-inset-top, 0px));
++      padding-top: env(safe-area-inset-top, 0px);
++      background: linear-gradient(rgba(2,3,10,0.7), rgba(2,3,10,0));
++      border-bottom: none;
+       display: flex;
+       align-items: center;
+       padding: 0 16px;
+       gap: 10px;
+       flex-shrink: 0;
+-      box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+       z-index: 10;
+     }
+     .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--gm-border); flex-shrink: 0; transition: background 0.3s; }
+@@ -109,38 +114,29 @@
+       border-radius: 6px; padding: 4px 8px; cursor: pointer; flex-shrink: 0;
+     }
+ 
+-    /* ===== 地図 ===== */
+-    #map { flex: 1; min-height: 0; }
++    /* ===== 地図（コメント化） ===== */
++    /* #map { flex: 1; min-height: 0; } */
++
++    /* ===== 振動アニメーション ===== */
++    #stage { position: fixed; inset: 0; overflow: hidden; background: #02030a; z-index: 0; }
++    #vibe-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
++    .demo-btn { font-size: 11px; font-weight: 700; color: var(--gm-muted); background: transparent; border: 1px solid var(--gm-border); border-radius: 99px; padding: 4px 10px; cursor: pointer; flex-shrink: 0; }
++    .demo-btn.on { color: #05070f; background: #38e8ff; border-color: #38e8ff; }
+ 
+     /* ===== 下部パネル ===== */
+     .panel {
+-      background: var(--gm-surface);
+-      border-top: 1px solid var(--gm-border);
+-      padding: 10px 16px;
++      position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
++      background: linear-gradient(rgba(2,3,10,0), rgba(2,3,10,0.75) 45%);
++      padding: 18px 16px;
+       padding-bottom: calc(10px + var(--safe-bottom));
+-      flex-shrink: 0;
+-      box-shadow: 0 -1px 4px rgba(0,0,0,0.08);
+     }
+-    .meter-row { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+-    .speed-box { background: #f8f9fa; border: 1px solid var(--gm-border); border-radius: 8px; padding: 6px 12px; text-align: center; min-width: 80px; flex-shrink: 0; }
+-    .speed-label { font-size: 9px; color: var(--gm-muted); margin-bottom: 2px; letter-spacing: 0.05em; }
+-    .speed-val   { font-size: 20px; font-weight: 500; color: var(--gm-text); line-height: 1; transition: color 0.2s; font-family: 'Roboto Mono', monospace; }
+-    .speed-unit  { font-size: 9px; color: var(--gm-muted); }
+-    .meter-wrap { flex: 1; }
+-    .meter-label-row { display: flex; justify-content: space-between; margin-bottom: 4px; }
+-    .meter-label { font-size: 9px; color: var(--gm-muted); }
+-    .meter-track { height: 6px; background: #e8eaed; border-radius: 99px; overflow: hidden; }
+-    .meter-fill  { height: 100%; border-radius: 99px; width: 0%; background: var(--gm-muted); transition: width 0.08s ease, background 0.2s; }
+-    .info-row { display: flex; align-items: center; gap: 8px; }
+-    .gps-text  { font-size: 10px; color: var(--gm-muted); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+-    .move-text { font-size: 10px; color: var(--gm-blue); flex-shrink: 0; white-space: nowrap; }
+     .clear-btn { font-size: 12px; color: var(--gm-blue); background: transparent; border: 1px solid var(--gm-blue); border-radius: 6px; padding: 4px 12px; cursor: pointer; flex-shrink: 0; }
+     .clear-btn:active { background: rgba(26,115,232,0.08); }
+ 
+     /* ===== モード選択画面（最初のタイトル画面） ===== */
+     .select-overlay {
+       position: fixed; inset: 0;
+-      background: #fff;
++      background: #05070f;
+       display: flex; flex-direction: column;
+       align-items: center; justify-content: center;
+       z-index: 300; padding: 32px 24px; text-align: center;
+@@ -177,7 +173,7 @@
+     /* ===== 権限オーバーレイ ===== */
+     .perm-overlay {
+       position: fixed; inset: 0;
+-      background: rgba(255,255,255,0.97);
++      background: radial-gradient(ellipse at 50% 70%, rgba(20,60,110,0.55), rgba(4,6,14,0.98) 70%);
+       display: flex; flex-direction: column;
+       align-items: center; justify-content: center;
+       z-index: 200; padding: 32px 24px; text-align: center;
+@@ -212,7 +208,39 @@
+     .popup-speed { font-size: 15px; font-weight: 500; color: var(--gm-red); margin-bottom: 3px; }
+     .popup-time  { color: var(--gm-muted); margin-bottom: 2px; }
+     .popup-coords { color: var(--gm-muted); font-size: 10px; }
++
++    /* ===== 音楽（作曲AI） ===== */
++    .music-row { display: flex; align-items: center; gap: 8px; }
++    .music-toggle { font-size: 12px; font-weight: 700; border-radius: 99px; padding: 6px 12px; cursor: pointer; flex-shrink: 0; border: 1px solid var(--gm-border); background: #161b2a; color: var(--gm-muted); }
++    .music-toggle.on { background: #7b1fa2; border-color: #7b1fa2; color: #fff; }
++    .music-info { flex: 1; min-width: 0; }
++    .music-status { font-size: 12px; color: var(--gm-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
++    .music-status.error { color: var(--gm-red); }
++    .music-sub { font-size: 10px; color: var(--gm-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; font-family: 'Roboto Mono', monospace; }
++    .music-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--gm-border); background: #121726; color: var(--gm-text); font-size: 14px; cursor: pointer; flex-shrink: 0; }
++    .music-btn.primary { background: #7b1fa2; border-color: #7b1fa2; color: #fff; }
++    .music-btn[hidden] { display: none; }
++
++    .settings-overlay { position: fixed; inset: 0; background: rgba(32,33,36,0.45); z-index: 400; display: flex; align-items: flex-end; justify-content: center; }
++    .settings-overlay.hidden { display: none; }
++    .settings-sheet { background: var(--gm-surface); color: var(--gm-text); width: 100%; max-width: 480px; max-height: 88dvh; overflow-y: auto; border-radius: 16px 16px 0 0; padding: 18px 18px calc(18px + var(--safe-bottom)); box-shadow: 0 -4px 24px rgba(0,0,0,0.2); }
++    .settings-title { font-size: 16px; font-weight: 700; color: var(--gm-text); margin-bottom: 4px; }
++    .settings-note { font-size: 11px; color: var(--gm-muted); line-height: 1.6; margin-bottom: 12px; }
++    .field { margin-bottom: 12px; }
++    .field label { display: block; font-size: 12px; font-weight: 500; color: var(--gm-text); margin-bottom: 4px; }
++    .field input[type=text], .field input[type=password], .field input[type=url], .field input[type=number], .field select { width: 100%; font-size: 16px; padding: 8px 10px; border: 1px solid var(--gm-border); border-radius: 8px; background: #121726; color: var(--gm-text); }
++    .settings-sheet .hint { font-size: 10px; color: var(--gm-muted); margin-top: 3px; line-height: 1.5; }
++    .field-row { display: flex; gap: 10px; }
++    .field-row .field { flex: 1; }
++    .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--gm-text); margin-bottom: 12px; }
++    .settings-sheet details { border: 1px solid var(--gm-border); border-radius: 8px; padding: 8px 10px; margin-bottom: 12px; }
++    .settings-sheet summary { font-size: 12px; color: var(--gm-muted); cursor: pointer; }
++    .settings-sheet details[open] summary { margin-bottom: 10px; }
++    .settings-actions { display: flex; gap: 8px; margin-top: 4px; }
++    .settings-actions button { flex: 1; padding: 11px; border-radius: 8px; font-size: 14px; font-weight: 500; cursor: pointer; border: 1px solid var(--gm-border); background: #121726; color: var(--gm-text); }
++    .settings-actions button.primary { background: #7b1fa2; border-color: #7b1fa2; color: #fff; }
+   </style>
++  <script src="/vibe-music.js"></script>
+ </head>
+ <body>
+ 
+@@ -224,8 +252,13 @@
+   <div class="perm-title">振動<span>検知</span>マップ</div>
+   <div class="perm-desc">
+     タップしてセンサーと位置情報の権限を許可してください。<br><br>
++    バイクの振動に合わせて、光の波の世界が<br>
++    穏やかに、時に大きく揺れ動きます。<br>
++    振動を検知した場所に近づくと、音声でお知らせします。
++    <!-- 【コメント化】地図記録の説明
+     移動を検知すると振動センサーが起動し、<br>
+     0.6 m/s 超の振動を地図に記録します。
++    -->
+   </div>
+   <button class="perm-btn" id="perm-btn" onclick="requestPermissions()" style="background:#e8710a;">開始する</button>
+ </div>
+@@ -235,12 +268,21 @@
+   <div class="dot" id="dot"></div>
+   <div class="mode-badge" id="mode-badge" style="display:none;"></div>
+   <div class="status-text" id="status-text">「開始する」をタップ</div>
+-  <div class="count-badge" id="count-badge">0 件</div>
++  <!-- 【コメント化】地図に記録した件数（要素はスクリプトが参照するため非表示で残す） -->
++  <div class="count-badge" id="count-badge" style="display:none;">0 件</div>
++  <button class="demo-btn" id="demo-btn" onclick="toggleVisualDemo()" title="センサーなしで小→中→大を自動で再生">デモ</button>
+ 
+ </div>
+ 
+ <!-- ===== 地図 ===== -->
++<!-- 【コメント化】地図表示
+ <div id="map"></div>
++-->
++
++<!-- ===== 振動アニメーション ===== -->
++<div id="stage">
++  <canvas id="vibe-canvas" aria-label="振動に合わせて変化する光の波のアニメーション"></canvas>
++</div>
+ 
+ <!-- 警告アラート -->
+ <div id="warn-banner" style="display:none;">
+@@ -273,40 +315,153 @@
+   @keyframes flash-bg { from{opacity:0} to{opacity:1} }
+ </style>
+ 
+-<!-- ===== 下部パネル ===== -->
++<!-- ===== 下部パネル（音楽の操作。アニメーションの上に重ねる） ===== -->
+ <div class="panel">
+-  <div class="meter-row">
+-    <div class="speed-box" id="speed-box">
+-      <div class="speed-label">VELOCITY</div>
+-      <div class="speed-val" id="speed-val">0.000</div>
+-      <div class="speed-unit">m/s</div>
+-      <div id="level-badge" style="
+-        margin-top:4px; font-size:11px; font-weight:700;
+-        padding:2px 8px; border-radius:99px;
+-        display:inline-block; transition:all 0.3s;
+-        color:#70757a; background:#f1f3f4;
+-      ">--</div>
++  <!-- 振動から作曲（Mureka / Suno） -->
++  <div class="music-row">
++    <button class="music-toggle" id="music-toggle" onclick="toggleMusic()">🎵 OFF</button>
++    <div class="music-info">
++      <div class="music-status" id="music-status">音楽オフ</div>
++      <div class="music-sub" id="music-sub">振動の頻度と大きさから AI で作曲</div>
++    </div>
++    <button class="music-btn primary" id="music-play" onclick="VibeMusic.resume()" title="再生" hidden>▶</button>
++    <button class="music-btn" id="music-skip" onclick="VibeMusic.skip()" title="次の曲" hidden>⏭</button>
++    <button class="music-btn" id="music-settings" onclick="openMusicSettings()" title="作曲の設定">⚙</button>
++  </div>
++</div>
++
++<!-- ===== 作曲の設定 ===== -->
++<div class="settings-overlay hidden" id="settings-overlay" onclick="if (event.target === this) closeMusicSettings()">
++  <div class="settings-sheet">
++    <div class="settings-title">🎵 作曲の設定</div>
++    <div class="settings-note">振動を検知すると、直近1分の振動の「頻度」（検知回数・揺れのHz）と「大きさ」から曲調を決めて作曲AIに依頼し、届き次第再生します。</div>
++
++    <div class="field">
++      <label for="s-provider">作曲AI</label>
++      <select id="s-provider" onchange="showProviderFields(this.value)">
++        <option value="mureka">Mureka（公式API・インスト）</option>
++        <option value="suno">Suno（互換API）</option>
++      </select>
++    </div>
++
++    <div class="field">
++      <label for="s-proxy">プロキシURL（推奨）</label>
++      <input type="url" id="s-proxy" placeholder="https://music-proxy.xxxx.workers.dev" autocomplete="off">
++      <div class="hint">music-proxy/ の Cloudflare Worker の URL。APIキーをサーバー側に置けます。</div>
+     </div>
+-    <div class="meter-wrap">
+-      <div class="meter-label-row">
+-        <span class="meter-label">0</span>
+-        <span class="meter-label" id="meter-mid-label">--</span>
+-        <span class="meter-label" id="meter-max-label">-- m/s</span>
++    <div class="field">
++      <label for="s-token">アプリトークン</label>
++      <input type="password" id="s-token" placeholder="プロキシの APP_TOKEN（設定した場合）" autocomplete="off">
++    </div>
++
++    <!-- Mureka -->
++    <div data-provider="mureka">
++      <details>
++        <summary>プロキシなしで直接接続する（自分の端末だけで使う場合）</summary>
++        <div class="field">
++          <label for="s-mureka-key">Mureka API キー</label>
++          <input type="password" id="s-mureka-key" placeholder="プロキシURLが空のときだけ使用" autocomplete="off">
++          <div class="hint">この端末の中だけに保存され、GitHub には含まれません。Mureka はキーをブラウザに置かないよう案内しているので、公開する場合はプロキシを使ってください。</div>
++        </div>
++        <div class="field">
++          <label for="s-mureka-base">API ベースURL</label>
++          <input type="url" id="s-mureka-base" placeholder="https://api.mureka.ai" autocomplete="off">
++        </div>
++      </details>
++      <div class="field-row">
++        <div class="field">
++          <label for="s-mureka-model">モデル</label>
++          <select id="s-mureka-model">
++            <option value="auto">auto（最新）</option>
++            <option value="mureka-9.5">mureka-9.5</option>
++            <option value="mureka-9">mureka-9</option>
++            <option value="mureka-8">mureka-8</option>
++            <option value="mureka-7.6">mureka-7.6</option>
++          </select>
++        </div>
++        <div class="field">
++          <label for="s-mureka-count">1回で作る曲数</label>
++          <select id="s-mureka-count">
++            <option value="1">1曲</option>
++            <option value="2">2曲</option>
++            <option value="3">3曲</option>
++          </select>
++        </div>
+       </div>
+-      <div class="meter-track">
+-        <div class="meter-fill" id="meter-fill"></div>
++      <div class="hint" style="margin:-6px 0 12px;">曲数ぶん料金がかかります。曲の長さの指定は mureka-9.5 のときだけ送ります。</div>
++      <label class="check"><input type="checkbox" id="s-mureka-stream"> ストリーミング再生（試験的・完成前から鳴らす）</label>
++    </div>
++
++    <!-- Suno -->
++    <div data-provider="suno">
++      <details>
++        <summary>プロキシなしで直接接続する（自分の端末だけで使う場合）</summary>
++        <div class="field">
++          <label for="s-key">Suno API キー</label>
++          <input type="password" id="s-key" placeholder="プロキシURLが空のときだけ使用" autocomplete="off">
++          <div class="hint">この端末の中だけに保存され、GitHub には含まれません。</div>
++        </div>
++        <div class="field">
++          <label for="s-base">API ベースURL</label>
++          <input type="url" id="s-base" placeholder="https://api.sunoapi.org" autocomplete="off">
++        </div>
++        <div class="field">
++          <label for="s-callback">コールバックURL</label>
++          <input type="url" id="s-callback" placeholder="空なら自動で入れます" autocomplete="off">
++          <div class="hint">Suno が完了を知らせる先。アプリは自分で状況を確認するので、通知が届かなくても再生できます。</div>
++        </div>
++      </details>
++      <div class="field">
++        <label for="s-model">モデル</label>
++        <select id="s-model">
++          <option value="V6">V6</option>
++          <option value="V6_MINI">V6_MINI（速い）</option>
++          <option value="V6_WILD">V6_WILD</option>
++          <option value="V5_5">V5_5</option>
++        </select>
+       </div>
++      <label class="check"><input type="checkbox" id="s-instrumental"> ボーカルなし（警告音声が聞き取りやすい）</label>
+     </div>
+-  </div>
+-  <div class="info-row">
+-    <div class="gps-text" id="gps-text">GPS待機中...</div>
+-    <div class="move-text" id="move-text">-- km/h</div>
+ 
++    <div class="field">
++      <label for="s-genre">ジャンル</label>
++      <select id="s-genre"></select>
++    </div>
++    <div class="field-row">
++      <div class="field">
++        <label for="s-duration">曲の長さ（秒）</label>
++        <input type="number" id="s-duration" min="10" max="360" step="10">
++      </div>
++      <div class="field">
++        <label for="s-cooldown">作曲の間隔（秒）</label>
++        <input type="number" id="s-cooldown" min="30" max="1800" step="10">
++      </div>
++      <div class="field">
++        <label for="s-max">1回の上限（曲）</label>
++        <input type="number" id="s-max" min="1" max="50" step="1">
++      </div>
++    </div>
++    <div class="field">
++      <label for="s-switch">新しい曲が届いたら</label>
++      <select id="s-switch">
++        <option value="immediate">すぐ切り替えて再生</option>
++        <option value="queue">今の曲が終わってから再生</option>
++      </select>
++    </div>
++
++    <div class="settings-actions">
++      <button onclick="testMusicGeneration()">今すぐ作曲</button>
++      <button onclick="closeMusicSettings()">閉じる</button>
++      <button class="primary" onclick="saveMusicSettings()">保存</button>
++    </div>
+   </div>
+ </div>
+ 
+ <script>
+   // ===== 地図初期化 =====
++  // 【コメント化】地図表示（研究ではアニメーションに置き換え）。戻すときは head の MapLibre と #map も戻す
++  var map = null;
++  /*
+   var map = new maplibregl.Map({
+     container: 'map',
+     style: 'https://tiles.openfreemap.org/styles/bright',
+@@ -318,6 +473,7 @@
+     showUserHeading: true
+   }));
+   map.on('load', function() { restoreMarkers(); });
++  */
+ 
+   // ===== 起動時にバイクモードを自動選択 =====
+   // スクリプト末尾で直接呼び出す（DOMContentLoadedより確実）
+@@ -378,6 +534,24 @@
+     return await window._firestore.load(currentVehicle);
+   }
+ 
++  // ===== 近接警告用：振動を検知した地点の記録（地図のマーカーは出さずデータだけ扱う） =====
++  // 過去の記録を Firestore から読み込む
++  async function restoreDetectionRecords() {
++    if (!currentVehicle) return;
++    var records = await loadRecords();
++    // 読み込み中にこの走行で記録した地点も残す
++    window._cachedRecords = records.concat(window._cachedRecords || []);
++  }
++
++  // 振動を検知した地点を記録して Firestore に保存
++  async function recordDetection(speed, lat, lng) {
++    var record = { speed: speed, lat: lat, lng: lng, time: new Date().toLocaleTimeString('ja-JP') };
++    if (!window._cachedRecords) window._cachedRecords = [];
++    window._cachedRecords.push(record);
++    await waitFirestore();
++    await window._firestore.save(currentVehicle, record);
++  }
++
+   async function restoreMarkers() {
+     if (!currentVehicle) return;
+     var records = await loadRecords();
+@@ -409,9 +583,8 @@
+     badge.textContent = v.icon + ' ' + v.label;
+     badge.style.display = 'flex';
+ 
+-    var lvs = v.levels;
+-    document.getElementById('meter-mid-label').textContent = lvs[1].max.toFixed(1);
+-    document.getElementById('meter-max-label').textContent = lvs[2].max.toFixed(1) + '+ m/s';
++    VibeMusic.setThreshold(v.threshold);
++
+   }
+ 
+   function backToSelect() {
+@@ -431,18 +604,26 @@
+   }
+ 
+   // ===== GPS =====
++  // 表示要素が無くてもエラーにしない（速度・位置の表示は削除済み）
++  function setTextIf(id, text) {
++    var el = document.getElementById(id);
++    if (el) el.textContent = text;
++  }
++
+   function startGPS() {
+     if (!navigator.geolocation) {
+       setStatus('error', '位置情報未対応のブラウザです');
+       return;
+     }
+ 
+-    setStatus('waiting', '現在地を取得中...');
++    // 位置情報は速度表示だけに使う（振動センサーは開始時に起動済みなので状態表示は上書きしない）
++    // setStatus('waiting', '現在地を取得中...');
+ 
+     // 起動時に現在地を即取得
+     navigator.geolocation.getCurrentPosition(
+       function(pos) {
+         currentPos = pos;
++        /* 【コメント化】地図の移動
+         map.setCenter([pos.coords.longitude, pos.coords.latitude]);
+         map.setZoom(16);
+         map._located = true;
+@@ -452,12 +633,13 @@
+           if (geolocate) geolocate.click();
+         }, 1000);
+         setStatus('active', '現在地取得完了 — 移動を検知するとセンサー起動');
+-        document.getElementById('gps-text').textContent =
+-          pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5);
++        */
++        setTextIf('gps-text', pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5));
+       },
+       function(err) {
+-        setStatus('error', 'GPS取得失敗: 位置情報を許可してください');
+-        document.getElementById('gps-text').textContent = 'GPS取得失敗';
++        // setStatus('error', 'GPS取得失敗: 位置情報を許可してください');
++        setTextIf('gps-text', 'GPS未使用（位置情報なし）');
++        setStatus('waiting', '位置情報が使えないため、近接の音声警告は停止中');
+       },
+       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+     );
+@@ -466,27 +648,30 @@
+     navigator.geolocation.watchPosition(
+       function(pos) {
+         currentPos = pos;
++        /* 【コメント化】地図の移動
+         if (!map._located) {
+           map.setCenter([pos.coords.longitude, pos.coords.latitude]);
+           map.setZoom(16);
+           map._located = true;
+         }
+-        document.getElementById('gps-text').textContent =
+-          pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5);
++        */
++        setTextIf('gps-text', pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5));
+         var kmh = pos.coords.speed !== null ? pos.coords.speed * 3.6 : 0;
+-        document.getElementById('move-text').textContent = kmh.toFixed(1) + ' km/h';
++        setTextIf('move-text', kmh.toFixed(1) + ' km/h');
+         var v = VEHICLES[currentVehicle];
+         if (!sensorRunning && kmh >= v.moveThreshKmh) startVibrationSensor();
++        // 記録地点（100m以内）に近づいたら音声で警告
+         checkProximityWarning(pos.coords.latitude, pos.coords.longitude);
+-        // 移動中（3km/h以上）のみ地図を追従、停止中はスクロール自由
++        /* 【コメント化】移動中（3km/h以上）のみ地図を追従、停止中はスクロール自由
+         if (kmh >= 3) {
+           map.easeTo({
+             center: [pos.coords.longitude, pos.coords.latitude],
+             duration: 500
+           });
+         }
++        */
+       },
+-      function() { document.getElementById('gps-text').textContent = 'GPS監視失敗'; },
++      function() { setTextIf('gps-text', 'GPS未使用（位置情報なし）'); },
+       { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
+     );
+   }
+@@ -510,13 +695,8 @@
+     var now = Date.now();
+     if (now - lastWarnTime < WARN_INTERVAL) return;
+ 
+-    // Firestoreから復元したrecordsも含めて全件チェック
+-    var allRecords = markers.map(function(el) { return el._record; }).filter(Boolean);
+-
+-    // markersが空でもallRecordsをFirestoreから直接使う
+-    if (allRecords.length === 0 && window._cachedRecords) {
+-      allRecords = window._cachedRecords;
+-    }
++    // Firestore から読み込んだ記録＋この走行で検知した地点を全件チェック
++    var allRecords = window._cachedRecords || [];
+ 
+     for (var i = 0; i < allRecords.length; i++) {
+       var r = allRecords[i];
+@@ -552,7 +732,22 @@
+     warningAudioEl.volume = 1.0;
+   }
+ 
++  // 警告の間は作曲した曲を一時停止し、終わったら再開する
++  var musicResumeTimer = null;
++  function pauseMusicForWarning() {
++    VibeMusic.pauseForWarning();
++    clearTimeout(musicResumeTimer);
++    // 終了イベントが来ない場合の保険
++    musicResumeTimer = setTimeout(resumeMusicAfterWarning, 8000);
++  }
++  function resumeMusicAfterWarning() {
++    clearTimeout(musicResumeTimer);
++    setTimeout(function() { VibeMusic.resumeAfterWarning(); }, 300);
++  }
++
+   function speakWarning() {
++    pauseMusicForWarning();
++
+     // AudioContextでBluetoothを起こす
+     if (audioCtx) {
+       try {
+@@ -581,9 +776,10 @@
+       var playPromise = warningAudioEl.play();
+       if (playPromise) {
+         playPromise.then(function() {
+-          // 再生終了後に通常状態に戻す
++          // 再生終了後に通常状態に戻す（止めていた曲を再開）
+           warningAudioEl.onended = function() {
+             warningAudioEl.onended = null;
++            resumeMusicAfterWarning();
+           };
+         }).catch(function(e) {
+           console.warn('MP3再生失敗、Web Speech APIにフォールバック:', e);
+@@ -592,7 +788,11 @@
+             var msg = new SpeechSynthesisUtterance('道が悪くなっています、ご注意ください');
+             msg.lang = 'ja-JP';
+             msg.rate = 0.85;
++            msg.onend = resumeMusicAfterWarning;
++            msg.onerror = resumeMusicAfterWarning;
+             window.speechSynthesis.speak(msg);
++          } else {
++            resumeMusicAfterWarning();
+           }
+         });
+       }
+@@ -630,7 +830,7 @@
+     setStatus('active', v.label + 'モード：センサー起動中（5秒後に検知開始）');
+     setTimeout(function() {
+       if (sensorRunning) {
+-        setStatus('active', v.label + 'モード：移動検知 — 振動センサー起動中');
++        setStatus('active', v.label + 'モード：振動センサー起動中');
+       }
+     }, SENSOR_WARMUP_MS);
+   }
+@@ -652,15 +852,25 @@
+     vy = (vy + (ay-gravY)*dt)*DECAY;
+     vz = (vz + (az-gravZ)*dt)*DECAY;
+     var speed = Math.sqrt(vx*vx + vy*vy + vz*vz);
+-    updateMeter(speed);
+ 
+     var v = VEHICLES[currentVehicle];
+     var now2 = Date.now();
+     var warmedUp = (now2 - sensorStartTime) > SENSOR_WARMUP_MS;
++    // 作曲用に振動を集計（大きさ・揺れの周波数）
++    if (warmedUp) VibeMusic.pushSample(speed, ax - gravX, ay - gravY, az - gravZ);
++    // 振動の大きさをアニメーションへ（デモ中はデモ側の値を使う）
++    if (warmedUp) VibeVisual.setVibration(speed);
+     if (warmedUp && speed > v.threshold && now2 - lastDetect > 1000) {
+       lastDetect = now2;
+       lastWarnTime = now2; // 新規記録直後は近接警告をスキップ
+-      if (currentPos) addMarker(speed, currentPos.coords.latitude, currentPos.coords.longitude);
++      // 【コメント化】位置情報のマーカー（地図への表示）
++      // if (currentPos) addMarker(speed, currentPos.coords.latitude, currentPos.coords.longitude);
++      // 近接警告のため、検知した地点だけ記録する
++      if (currentPos) recordDetection(speed, currentPos.coords.latitude, currentPos.coords.longitude);
++      // 振動を検知 → 波に衝撃を入れる
++      VibeVisual.pulse(Math.min(1, speed / (v.threshold * 2)));
++      // 振動を検知 → 条件を満たせば作曲AIに依頼（届き次第再生）
++      VibeMusic.onDetection(speed);
+     }
+   }
+ 
+@@ -673,31 +883,6 @@
+     return levels[levels.length - 1];
+   }
+ 
+-  function updateMeter(speed) {
+-    var v = VEHICLES[currentVehicle];
+-    var fill = document.getElementById('meter-fill');
+-    fill.style.width = Math.min(speed / v.threshold * 100, 100) + '%';
+-    var sv = document.getElementById('speed-val');
+-    sv.textContent = speed.toFixed(3);
+-    var lv = getLevel(speed);
+-    if (lv) {
+-      fill.style.background = lv.color;
+-      sv.style.color = lv.color;
+-      var badge = document.getElementById('level-badge');
+-      if (badge) {
+-        badge.textContent = lv.label;
+-        badge.style.color = lv.color;
+-        badge.style.background = lv.bg;
+-        badge.style.border = '1px solid ' + lv.color;
+-      }
+-      var box = document.getElementById('speed-box');
+-      if (box) box.style.background = lv.bg;
+-    } else {
+-      fill.style.background = '#bdc1c6';
+-      sv.style.color = '#202124';
+-    }
+-  }
+-
+   function addMarker(speed, lat, lng, savedTime, isRestore) {
+     detectCount++;
+     document.getElementById('count-badge').textContent = detectCount + ' 件';
+@@ -748,6 +933,10 @@
+ 
+   // ===== 権限取得 =====
+   async function requestPermissions() {
++    // Step0: 曲を後から自動再生できるよう、タップした瞬間に再生を許可しておく（iOS Safari）
++    // await より前に呼ばないとユーザー操作扱いにならない
++    if (VibeMusic.getSettings().enabled) VibeMusic.unlock();
++
+     // Step1: モーションセンサーの権限（iOS Safari）
+     if (typeof DeviceMotionEvent !== 'undefined' &&
+         typeof DeviceMotionEvent.requestPermission === 'function') {
+@@ -757,7 +946,7 @@
+       } catch(e) { alert('権限エラー: ' + e.message); return; }
+     }
+ 
+-    // Step2: 位置情報の権限（ユーザー操作のタイミングで要求）
++    /* 【コメント化】Step2: 位置情報の権限（地図・マーカー用。今は必須にしない）
+     var geoGranted = await new Promise(function(resolve) {
+       if (!navigator.geolocation) { resolve(false); return; }
+       navigator.geolocation.getCurrentPosition(
+@@ -770,15 +959,22 @@
+       );
+     });
+     if (!geoGranted) return;
++    */
+ 
+     // Step3: AudioContextの初期化（ユーザー操作タイミングで実行）
+     initAudioContext();
++    // 音声警告の準備（ユーザー操作のタイミングで）
+     initWarningAudio();
+ 
+     // オーバーレイを閉じて起動
+     document.getElementById('perm-overlay').classList.add('hidden');
+-    setStatus('waiting', 'GPS取得中...');
+-    restoreMarkers();
++    // 【コメント化】地図に保存済みの記録をマーカーで復元
++    // restoreMarkers();
++    // 近接警告用に、過去に振動を検知した地点を読み込む（マーカーは出さない）
++    restoreDetectionRecords();
++    // 移動を待たずに振動センサーを起動（停車中のエンジンの振動もアニメーションに反映）
++    startVibrationSensor();
++    // 位置情報：振動を検知した地点の記録と近接警告に使う
+     startGPS();
+     requestWakeLock();
+   }
+@@ -811,6 +1007,170 @@
+       requestWakeLock();
+     }
+   });
++  // ===== 振動から作曲（Mureka / Suno）UI =====
++  function renderMusic(st) {
++    var toggle = document.getElementById('music-toggle');
++    toggle.textContent = st.enabled ? '🎵 ON' : '🎵 OFF';
++    toggle.classList.toggle('on', st.enabled);
++
++    var text, isErr = false;
++    if (!st.enabled) {
++      text = '音楽オフ';
++    } else if (!st.connection) {
++      text = '⚙ で ' + st.providerLabel + ' の接続先を設定してください';
++    } else if (st.track) {
++      var icon = st.pausedForWarning ? '⏸ 警告中 ' : (st.needsTap ? '⏸ タップで再生 ' : '▶ ');
++      text = icon + (st.track.title || '再生中');
++      if (st.generating) text += ' ・次の曲を作曲中 ' + st.generatingFor + '秒';
++    } else if (st.generating) {
++      text = '🎼 ' + st.providerLabel + ' で作曲中… ' + st.generatingFor + '秒（届き次第再生）';
++    } else if (st.lastError) {
++      text = '⚠ ' + st.lastError;
++      isErr = true;
++    } else if (st.count >= st.max) {
++      text = '今回の上限 ' + st.max + ' 曲に達しました';
++    } else {
++      text = '待機中 — 振動を検知すると作曲' + (st.cooldownLeft > 0 ? '（あと' + st.cooldownLeft + '秒）' : '');
++    }
++    var statusEl = document.getElementById('music-status');
++    statusEl.textContent = text;
++    statusEl.classList.toggle('error', isErr);
++
++    var sub = document.getElementById('music-sub');
++    if (st.enabled) {
++      var s = st.summary, p = VibeMusic.previewPlan();
++      // 狭い画面でも曲調が見えるよう、結果（BPM・曲調）を先に出す
++      sub.textContent = p.bpm + 'BPM ' + p.bandLabel + ' ← 頻度' + s.eventsPerMin.toFixed(1) + '回/分' +
++        (s.hz != null ? '・' + s.hz.toFixed(0) + 'Hz' : '') +
++        ' 大きさ' + s.avgSpeed.toFixed(2) + '/' + s.peakSpeed.toFixed(2) +
++        ' (' + st.count + '/' + st.max + '曲)';
++    } else {
++      sub.textContent = '振動の頻度と大きさから AI で作曲';
++    }
++
++    document.getElementById('music-play').hidden = !(st.track && st.needsTap);
++    document.getElementById('music-skip').hidden = !st.track;
++  }
++  VibeMusic.onUpdate(renderMusic);
++  setInterval(function() {
++    if (VibeMusic.getSettings().enabled) renderMusic(VibeMusic.getState());
++  }, 1000);
++
++  function toggleMusic() {
++    var on = !VibeMusic.getSettings().enabled;
++    VibeMusic.setEnabled(on);  // ONにしたタップで再生も許可しておく
++    if (on && !VibeMusic.getState().connection) openMusicSettings();
++  }
++
++  function openMusicSettings() {
++    var s = VibeMusic.getSettings();
++    var g = document.getElementById('s-genre');
++    if (!g.options.length) {
++      Object.keys(VibeMusic.genres).forEach(function(k) {
++        var o = document.createElement('option');
++        o.value = k; o.textContent = VibeMusic.genres[k].label;
++        g.appendChild(o);
++      });
++    }
++    document.getElementById('s-provider').value = s.provider;
++    showProviderFields(s.provider);
++    document.getElementById('s-proxy').value = s.proxyUrl;
++    document.getElementById('s-token').value = s.appToken;
++    document.getElementById('s-mureka-key').value = s.murekaKey;
++    document.getElementById('s-mureka-base').value = s.murekaBase;
++    document.getElementById('s-mureka-model').value = s.murekaModel;
++    document.getElementById('s-mureka-count').value = String(s.murekaCount);
++    document.getElementById('s-mureka-stream').checked = s.murekaStream;
++    document.getElementById('s-key').value = s.apiKey;
++    document.getElementById('s-base').value = s.apiBase;
++    document.getElementById('s-callback').value = s.callbackUrl || '';
++    document.getElementById('s-model').value = s.model;
++    g.value = s.genre;
++    document.getElementById('s-duration').value = s.durationSec;
++    document.getElementById('s-cooldown').value = s.cooldownSec;
++    document.getElementById('s-max').value = s.maxPerRide;
++    document.getElementById('s-switch').value = s.switchMode;
++    document.getElementById('s-instrumental').checked = s.instrumental;
++    document.getElementById('settings-overlay').classList.remove('hidden');
++  }
++
++  // 選んだ作曲AIの項目だけ表示
++  function showProviderFields(provider) {
++    document.querySelectorAll('[data-provider]').forEach(function(el) {
++      el.style.display = el.getAttribute('data-provider') === provider ? '' : 'none';
++    });
++  }
++
++  function closeMusicSettings() {
++    document.getElementById('settings-overlay').classList.add('hidden');
++  }
++
++  function readMusicSettingsForm() {
++    function num(id, lo, hi, def) {
++      var v = parseInt(document.getElementById(id).value, 10);
++      return isNaN(v) ? def : Math.min(hi, Math.max(lo, v));
++    }
++    var cur = VibeMusic.getSettings();
++    return {
++      provider: document.getElementById('s-provider').value,
++      proxyUrl: document.getElementById('s-proxy').value.trim(),
++      murekaKey: document.getElementById('s-mureka-key').value.trim(),
++      murekaBase: document.getElementById('s-mureka-base').value.trim() || 'https://api.mureka.ai',
++      murekaModel: document.getElementById('s-mureka-model').value,
++      murekaCount: parseInt(document.getElementById('s-mureka-count').value, 10) || 1,
++      murekaStream: document.getElementById('s-mureka-stream').checked,
++      appToken: document.getElementById('s-token').value.trim(),
++      apiKey: document.getElementById('s-key').value.trim(),
++      apiBase: document.getElementById('s-base').value.trim() || 'https://api.sunoapi.org',
++      callbackUrl: document.getElementById('s-callback').value.trim(),
++      model: document.getElementById('s-model').value,
++      genre: document.getElementById('s-genre').value,
++      durationSec: num('s-duration', 10, 360, cur.durationSec),
++      cooldownSec: num('s-cooldown', 30, 1800, cur.cooldownSec),
++      maxPerRide: num('s-max', 1, 50, cur.maxPerRide),
++      switchMode: document.getElementById('s-switch').value,
++      instrumental: document.getElementById('s-instrumental').checked
++    };
++  }
++
++  function saveMusicSettings() {
++    VibeMusic.updateSettings(readMusicSettingsForm());
++    closeMusicSettings();
++  }
++
++  function testMusicGeneration() {
++    var patch = readMusicSettingsForm();
++    patch.enabled = true;
++    VibeMusic.updateSettings(patch);
++    VibeMusic.unlock();  // タップ中に再生を許可
++    var reasons = {
++      'no-connection': 'プロキシURLか API キーを入力してください',
++      'in-flight': '作曲中です。届くまでお待ちください',
++      'limit': '今回の上限に達しています（上限を増やすか、アプリを開き直してください）'
++    };
++    closeMusicSettings();
++    VibeMusic.generateNow().then(function(r) {
++      if (reasons[r]) alert(reasons[r]);
++    });
++  }
++
++  // ===== 振動アニメーション =====
++  VibeVisual.init({
++    canvas: document.getElementById('vibe-canvas')
++  });
++
++  // 振動の頻度（直近1分の検知回数）→ 波の流れる速さ
++  setInterval(function() {
++    VibeVisual.setTempo(VibeMusic.getState().summary.eventsPerMin);
++  }, 1000);
++
++  // センサーがない PC などで、小→中→大を自動で見せる
++  function toggleVisualDemo() {
++    var on = !VibeVisual.isDemo();
++    VibeVisual.setDemo(on);
++    document.getElementById('demo-btn').classList.toggle('on', on);
++  }
++
+   // 自動起動（ページ読み込み時）
+   selectVehicle('bike');
+ 
+diff --git a/manifest.json b/manifest.json
+index cd678ab..3dd45e5 100644
+--- a/manifest.json
++++ b/manifest.json
+@@ -2,10 +2,10 @@
+   "name": "振動検知マップ",
+   "short_name": "振動マップ",
+   "description": "車・バイクの振動を検知して地図に記録するアプリ",
+-  "start_url": "/vibration-map.html",
++  "start_url": "/",
+   "display": "standalone",
+-  "background_color": "#ffffff",
+-  "theme_color": "#1a73e8",
++  "background_color": "#05070f",
++  "theme_color": "#05070f",
+   "orientation": "portrait",
+   "icons": [
+     {
+diff --git a/music-proxy/README.md b/music-proxy/README.md
+new file mode 100644
+index 0000000..895c5ac
+--- /dev/null
++++ b/music-proxy/README.md
+@@ -0,0 +1,32 @@
++# music-proxy（Cloudflare Workers）
++
++アプリ（index.html）から作曲AI（Mureka / Suno）を呼ぶときに、API キーをブラウザに置かないための中継です。
++Cloudflare の無料プランで動きます。
++
++## デプロイ
++
++```bash
++cd music-proxy
++npx wrangler login
++npx wrangler secret put MUREKA_API_KEY   # Mureka の API キー（platform.mureka.ai で作成）
++npx wrangler secret put APP_TOKEN        # 任意の合言葉（推奨。アプリの⚙にも同じ値を入れる）
++# Suno も使う場合だけ
++# npx wrangler secret put SUNO_API_KEY
++npx wrangler deploy
++```
++
++`wrangler.toml` の `ALLOWED_ORIGINS` に、アプリを公開している URL（例 `https://xxxx.web.app`）を入れておくと、
++他のサイトからこのプロキシを使われにくくなります。
++
++デプロイ後に表示される `https://music-proxy.<アカウント>.workers.dev` を、アプリの
++「🎵 → ⚙ → プロキシURL」に入れて保存します。
++
++## エンドポイント
++
++| メソッド | パス | 中継先 |
++|---|---|---|
++| POST | `/generate?provider=mureka` | `{MUREKA_API_BASE}/v1/instrumental/generate` |
++| GET | `/status?provider=mureka&taskId=...` | `{MUREKA_API_BASE}/v1/instrumental/query/{taskId}` |
++| POST | `/generate?provider=suno` | `{SUNO_API_BASE}/api/v1/generate` |
++| GET | `/status?provider=suno&taskId=...` | `{SUNO_API_BASE}/api/v1/generate/record-info` |
++| POST | `/callback` | Suno からの完了通知を受けるだけ（アプリはポーリング） |
+diff --git a/music-proxy/worker.js b/music-proxy/worker.js
+new file mode 100644
+index 0000000..8d20790
+--- /dev/null
++++ b/music-proxy/worker.js
+@@ -0,0 +1,133 @@
++/**
++ * 作曲AI プロキシ（Cloudflare Workers）
++ *
++ * ブラウザ（index.html）に API キーを置かずに作曲AIを呼ぶための中継です。
++ *   POST /generate?provider=mureka          → {MUREKA_API_BASE}/v1/instrumental/generate
++ *   GET  /status?provider=mureka&taskId=... → {MUREKA_API_BASE}/v1/instrumental/query/{taskId}
++ *   POST /generate?provider=suno            → {SUNO_API_BASE}/api/v1/generate
++ *   GET  /status?provider=suno&taskId=...   → {SUNO_API_BASE}/api/v1/generate/record-info
++ *   POST /callback                          → Suno からの完了通知を受けるだけ（アプリはポーリング）
++ *
++ * 環境変数（使う方のキーだけ設定すればOK）
++ *   MUREKA_API_KEY  (secret)  Mureka の API キー
++ *   SUNO_API_KEY    (secret)  Suno 互換 API のキー
++ *   APP_TOKEN       (secret, 推奨)  設定すると X-App-Token ヘッダーの一致が必要になる
++ *   MUREKA_API_BASE (任意)  既定 https://api.mureka.ai
++ *   SUNO_API_BASE   (任意)  既定 https://api.sunoapi.org
++ *   ALLOWED_ORIGINS (任意)  カンマ区切り。例 "https://your-app.web.app,http://localhost:8080"
++ */
++
++// アプリから受け付ける項目だけを転送する（音声アップロード系などは通さない）
++const PROVIDERS = {
++  mureka: {
++    keyName: 'MUREKA_API_KEY',
++    base: env => env.MUREKA_API_BASE || 'https://api.mureka.ai',
++    allowed: ['model', 'prompt', 'n', 'duration', 'stream'],
++    generatePath: () => '/v1/instrumental/generate',
++    statusPath: id => '/v1/instrumental/query/' + encodeURIComponent(id),
++    addCallback: false
++  },
++  suno: {
++    keyName: 'SUNO_API_KEY',
++    base: env => env.SUNO_API_BASE || 'https://api.sunoapi.org',
++    allowed: ['customMode', 'instrumental', 'model', 'prompt', 'style', 'title', 'lyrics',
++      'negativeTags', 'styleWeight', 'weirdnessConstraint', 'duration', 'vocalGender'],
++    generatePath: () => '/api/v1/generate',
++    statusPath: id => '/api/v1/generate/record-info?taskId=' + encodeURIComponent(id),
++    addCallback: true
++  }
++};
++
++function parseOrigins(v) {
++  return (v || '').split(',').map(s => s.trim()).filter(Boolean);
++}
++
++function corsHeaders(origin, allowed) {
++  const allowOrigin = allowed.length === 0 ? '*' : (allowed.includes(origin) ? origin : 'null');
++  return {
++    'Access-Control-Allow-Origin': allowOrigin,
++    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
++    'Access-Control-Allow-Headers': 'Content-Type, X-App-Token',
++    'Access-Control-Max-Age': '86400',
++    'Vary': 'Origin'
++  };
++}
++
++function json(body, status, headers) {
++  return new Response(JSON.stringify(body), {
++    status,
++    headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, headers)
++  });
++}
++
++export default {
++  async fetch(request, env) {
++    const url = new URL(request.url);
++    const origin = request.headers.get('Origin') || '';
++    const allowed = parseOrigins(env.ALLOWED_ORIGINS);
++    const cors = corsHeaders(origin, allowed);
++
++    if (request.method === 'OPTIONS') {
++      return new Response(null, { status: 204, headers: cors });
++    }
++
++    // Suno からの通知（サーバー間通信なので Origin・トークン確認の対象外）
++    if (url.pathname === '/callback') {
++      return json({ code: 200, msg: 'ok' }, 200, {});
++    }
++
++    if (allowed.length && !allowed.includes(origin)) {
++      return json({ code: 403, msg: 'この Origin からは使えません' }, 403, cors);
++    }
++    if (env.APP_TOKEN && request.headers.get('X-App-Token') !== env.APP_TOKEN) {
++      return json({ code: 401, msg: 'アプリトークンが違います' }, 401, cors);
++    }
++
++    const providerName = url.searchParams.get('provider') || 'mureka';
++    const p = PROVIDERS[providerName];
++    if (!p) {
++      return json({ code: 400, msg: '未対応の provider です: ' + providerName }, 400, cors);
++    }
++    const apiKey = env[p.keyName];
++    if (!apiKey) {
++      return json({ code: 500, msg: 'プロキシに ' + p.keyName + ' が設定されていません' }, 500, cors);
++    }
++
++    const base = p.base(env).replace(/\/+$/, '');
++    const auth = { Authorization: 'Bearer ' + apiKey };
++    let upstream;
++
++    if (url.pathname === '/generate' && request.method === 'POST') {
++      let body;
++      try {
++        body = await request.json();
++      } catch (e) {
++        return json({ code: 400, msg: 'JSON を読めません' }, 400, cors);
++      }
++      const forward = {};
++      for (const k of p.allowed) {
++        if (body && body[k] !== undefined) forward[k] = body[k];
++      }
++      if (p.addCallback) forward.callBackUrl = url.origin + '/callback';
++      upstream = await fetch(base + p.generatePath(), {
++        method: 'POST',
++        headers: Object.assign({ 'Content-Type': 'application/json' }, auth),
++        body: JSON.stringify(forward)
++      });
++    } else if (url.pathname === '/status' && request.method === 'GET') {
++      const taskId = url.searchParams.get('taskId') || '';
++      if (!/^[A-Za-z0-9_-]{1,128}$/.test(taskId)) {
++        return json({ code: 400, msg: 'taskId が不正です' }, 400, cors);
++      }
++      upstream = await fetch(base + p.statusPath(taskId), { method: 'GET', headers: auth });
++    } else {
++      return json({ code: 404, msg: 'not found' }, 404, cors);
++    }
++
++    const text = await upstream.text();
++    return new Response(text, {
++      status: upstream.status,
++      headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors)
++    });
++  }
++};
+diff --git a/music-proxy/wrangler.toml b/music-proxy/wrangler.toml
+new file mode 100644
+index 0000000..80bcfcb
+--- /dev/null
++++ b/music-proxy/wrangler.toml
+@@ -0,0 +1,9 @@
++name = "music-proxy"
++main = "worker.js"
++compatibility_date = "2025-06-01"
++
++[vars]
++MUREKA_API_BASE = "https://api.mureka.ai"
++SUNO_API_BASE = "https://api.sunoapi.org"
++# アプリを公開している URL をカンマ区切りで（空なら全 Origin を許可）
++ALLOWED_ORIGINS = ""
+diff --git a/sw.js b/sw.js
+index fc3e516..72d9ba3 100644
+--- a/sw.js
++++ b/sw.js
+@@ -1,14 +1,24 @@
+ // Service Worker for 振動検知マップ PWA
+-var CACHE_NAME = 'vibration-map-v1';
++// v2: index.html への改名に追従 / 更新がすぐ反映されるようネットワーク優先に変更
++var CACHE_NAME = 'vibration-map-v4';
+ var CACHE_URLS = [
+-  '/vibration-map.html',
+-  '/manifest.json'
++  '/',
++  '/index.html',
++  '/vibe-music.js',
++  '/vibe-visual.js',
++  '/manifest.json',
++  '/warning.mp3',
++  '/icon-192.png',
++  '/icon-512.png'
+ ];
+ 
+ self.addEventListener('install', function(e) {
+   e.waitUntil(
+     caches.open(CACHE_NAME).then(function(cache) {
+-      return cache.addAll(CACHE_URLS);
++      // 1つ取得に失敗してもインストール全体を止めない
++      return Promise.all(CACHE_URLS.map(function(u) {
++        return cache.add(u).catch(function(err) { console.warn('キャッシュ失敗:', u, err); });
++      }));
+     })
+   );
+   self.skipWaiting();
+@@ -27,16 +37,24 @@ self.addEventListener('activate', function(e) {
+ });
+ 
+ self.addEventListener('fetch', function(e) {
+-  // Firebase等の外部リクエストはキャッシュしない
+-  if (e.request.url.includes('firebase') ||
+-      e.request.url.includes('googleapis') ||
+-      e.request.url.includes('maplibre') ||
+-      e.request.url.includes('openfreemap')) {
+-    return;
+-  }
++  var req = e.request;
++  // 外部（Firebase・地図・Suno の API と音声ストリーム）や GET 以外は触らない
++  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
++  // 音声の部分取得（Range）はブラウザに任せる
++  if (req.headers.has('range')) return;
++
++  // ネットワーク優先：最新を取りに行き、圏外のときだけキャッシュを使う
+   e.respondWith(
+-    caches.match(e.request).then(function(res) {
+-      return res || fetch(e.request);
++    fetch(req).then(function(res) {
++      if (res && res.ok) {
++        var copy = res.clone();
++        caches.open(CACHE_NAME).then(function(cache) { cache.put(req, copy); });
++      }
++      return res;
++    }).catch(function() {
++      return caches.match(req).then(function(hit) {
++        return hit || (req.mode === 'navigate' ? caches.match('/index.html') : undefined);
++      });
+     })
+   );
+ });
+diff --git a/vibe-music.js b/vibe-music.js
+new file mode 100644
+index 0000000..c953af8
+--- /dev/null
++++ b/vibe-music.js
+@@ -0,0 +1,764 @@
++/*
++ * vibe-music.js — 振動の「頻度」と「大きさ」から音楽生成AIで曲を作り、届き次第再生する
++ *
++ * 流れ:
++ *   1. index.html の onMotion から毎サンプル pushSample()、振動検知時に onDetection() が呼ばれる
++ *   2. 直近 60 秒の振動を集計（大きさ = 平均/最大の揺れ、頻度 = 検知回数/分 と 揺れの周波数Hz）
++ *   3. 集計値を BPM・ジャンル・音色のプロンプトに変換して、作曲AIに生成を依頼
++ *   4. 生成状況をポーリングし、再生できる URL が届いた時点ですぐ再生
++ *   5. 音声警告の間は曲を一時停止し、警告が終わったら再開
++ *
++ * 作曲AI:
++ *   - Mureka（既定）: 公式API https://api.mureka.ai の BGM（インスト）生成
++ *   - Suno: 公式の公開APIがないため互換API（既定 https://api.sunoapi.org）
++ * API キーは HTML に書かず、music-proxy/（Cloudflare Worker）経由で呼ぶのが推奨です。
++ */
++(function () {
++  'use strict';
++
++  const STORAGE_KEY = 'vibmap.music.settings';
++  const OLD_STORAGE_KEY = 'vibmap.suno.settings';   // 以前の版の設定（Suno のキーを引き継ぐ）
++
++  const DEFAULTS = {
++    enabled: false,
++    provider: 'mureka',      // mureka | suno
++    proxyUrl: '',            // 推奨: Cloudflare Worker の URL（例 https://music-proxy.xxxx.workers.dev）
++    appToken: '',            // プロキシの APP_TOKEN と同じ値（設定した場合のみ）
++
++    // Mureka（直接接続用。この端末の localStorage にだけ保存）
++    murekaKey: '',
++    murekaBase: 'https://api.mureka.ai',
++    murekaModel: 'auto',
++    murekaCount: 1,          // 1回の依頼で作る曲数（1〜3、曲数ぶん課金）
++    murekaStream: false,     // ストリーミング再生（試験的）
++
++    // Suno（互換API）
++    apiKey: '',
++    apiBase: 'https://api.sunoapi.org',
++    callbackUrl: '',         // 直接接続時の完了通知先（空なら自動）
++    model: 'V6',
++
++    durationSec: 90,         // 曲の長さ（Suno の V5_5 / V6 系、Mureka の mureka-9.5 のみ有効）
++    cooldownSec: 90,         // 次の生成依頼までの最短間隔
++    maxPerRide: 10,          // 1 回の起動で生成する上限（使いすぎ防止）
++    instrumental: true,      // ボーカルなし（Suno のみ。Mureka は常にインスト）
++    genre: 'auto',
++    switchMode: 'immediate'  // immediate: 届いたらすぐ切り替え / queue: 今の曲が終わってから
++  };
++
++  // 振動 → 音楽 の対応づけ。実車で試しながら調整する値
++  const CONFIG = {
++    windowMs: 60000,         // 集計する時間幅
++    hzWindowMs: 5000,        // 周波数推定に使う時間幅
++    pollMs: 4000,            // 生成状況の確認間隔
++    timeoutMs: 5 * 60 * 1000,
++    avgFullScale: 0.8,       // 平均の揺れが「しきい値 × この値」で大きさ最大
++    peakFullScale: 2.0,      // 最大の揺れが「しきい値 × この値」で大きさ最大
++    eventsFullScale: 20,     // 検知回数/分 がこの値で頻度最大
++    bpmMin: 80,
++    bpmMax: 160
++  };
++
++  const GENRES = {
++    auto: {
++      label: '自動（揺れで変化）',
++      styles: [
++        'chill lo-fi hip hop, mellow electric piano, soft brushed drums',
++        'groovy funk rock, slap bass, tight drums, wah guitar',
++        'hard rock, distorted electric guitars, pounding drums'
++      ]
++    },
++    rock: {
++      label: 'ロック',
++      styles: [
++        'soft rock, clean guitar arpeggios, gentle drums',
++        'driving rock, punchy drums, crunchy guitars',
++        'heavy metal, double kick drums, shredding guitar solo'
++      ]
++    },
++    edm: {
++      label: 'EDM',
++      styles: [
++        'chill house, warm pads, soft kick',
++        'electro house, four-on-the-floor kick, synth bass',
++        'hard techno, aggressive synth leads, heavy kick'
++      ]
++    },
++    citypop: {
++      label: 'シティポップ',
++      styles: [
++        'japanese city pop, smooth electric piano, laid-back groove',
++        'japanese city pop, funky bass, bright brass section',
++        '80s japanese city pop, synth brass, fast energetic groove'
++      ]
++    }
++  };
++
++  const ENERGY_BANDS = [
++    { name: 'calm',    label: '穏やか', mood: 'relaxed, smooth cruising' },
++    { name: 'groove',  label: 'ノリ',   mood: 'energetic, open road' },
++    { name: 'intense', label: '激しい', mood: 'intense, adrenaline rush' }
++  ];
++
++  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
++
++  // ===== 作曲AIごとの違い =====
++  const PROVIDERS = {
++    mureka: {
++      label: 'Mureka',
++      models: ['auto', 'mureka-9.5', 'mureka-9', 'mureka-8', 'mureka-7.6'],
++      hasKey: s => !!s.murekaKey,
++
++      buildBody(plan, s) {
++        const body = {
++          model: s.murekaModel || 'auto',
++          prompt: plan.style.slice(0, 1000),
++          n: clamp(Number(s.murekaCount) || 1, 1, 3)
++        };
++        // 長さ指定は mureka-9.5 のみ対応（他モデルに付けると 400 になる）
++        if (body.model === 'mureka-9.5') body.duration = clamp(Number(s.durationSec) || 90, 10, 360);
++        if (s.murekaStream) body.stream = true;
++        return body;
++      },
++
++      directRequest(kind, s, arg) {
++        const base = (s.murekaBase || DEFAULTS.murekaBase).replace(/\/+$/, '');
++        const auth = { Authorization: 'Bearer ' + s.murekaKey };
++        if (kind === 'generate') {
++          return [base + '/v1/instrumental/generate', {
++            method: 'POST',
++            headers: Object.assign({ 'Content-Type': 'application/json' }, auth),
++            body: JSON.stringify(arg)
++          }];
++        }
++        return [base + '/v1/instrumental/query/' + encodeURIComponent(arg), { method: 'GET', headers: auth }];
++      },
++
++      // Mureka は結果をそのまま返す（Suno のような {code, data} の包みがない）
++      unwrap: json => json,
++      taskIdOf: data => data && data.id,
++
++      parseStatus(data, plan) {
++        const status = (data && data.status) || '';
++        const choices = Array.isArray(data && data.choices) ? data.choices : [];
++        const tracks = choices.map((c, i) => ({
++          id: c.id || (data.id + '-' + i),
++          title: plan.title + (choices.length > 1 ? ' ' + 'ABC'[i] : ''),
++          tags: plan.style,
++          image: '',
++          duration: c.duration || null,
++          finalUrl: c.url || c.mp3_url || '',
++          streamUrl: c.stream_url || c.streamUrl || (i === 0 ? (data.stream_url || '') : '')
++        }));
++        if (status === 'succeeded') return { tracks, done: true };
++        if (['failed', 'timeouted', 'cancelled'].indexOf(status) >= 0) {
++          return { tracks, error: data.failed_reason || status };
++        }
++        // preparing / queued / running / streaming / reviewing
++        return { tracks, label: status };
++      }
++    },
++
++    suno: {
++      label: 'Suno',
++      models: ['V6', 'V6_MINI', 'V6_WILD', 'V5_5'],
++      hasKey: s => !!s.apiKey,
++
++      buildBody(plan, s) {
++        if (s.instrumental) {
++          const body = {
++            customMode: true,
++            instrumental: true,
++            model: s.model,
++            style: plan.style,
++            title: plan.title,
++            negativeTags: 'vocals, singing, spoken words',
++            styleWeight: 0.7
++          };
++          if (['V5_5', 'V6', 'V6_MINI', 'V6_WILD'].indexOf(s.model) >= 0) {
++            body.duration = clamp(Number(s.durationSec) || 90, 10, 360);
++          }
++          return body;
++        }
++        // ボーカルありは歌詞を Suno に任せる（customMode:false では title などを送れない）
++        return {
++          customMode: false,
++          instrumental: false,
++          model: s.model,
++          prompt: 'A Japanese song about the thrill of riding a motorcycle. ' + plan.style,
++          style: plan.style
++        };
++      },
++
++      directRequest(kind, s, arg) {
++        const base = (s.apiBase || DEFAULTS.apiBase).replace(/\/+$/, '');
++        const auth = { Authorization: 'Bearer ' + s.apiKey };
++        if (kind === 'generate') {
++          // sunoapi.org は callBackUrl 必須。結果はポーリングで取るので、通知が届かなくても再生できる
++          const body = Object.assign({}, arg, { callBackUrl: sunoCallbackUrl(s) });
++          return [base + '/api/v1/generate', {
++            method: 'POST',
++            headers: Object.assign({ 'Content-Type': 'application/json' }, auth),
++            body: JSON.stringify(body)
++          }];
++        }
++        return [base + '/api/v1/generate/record-info?taskId=' + encodeURIComponent(arg), { method: 'GET', headers: auth }];
++      },
++
++      unwrap(json) {
++        if (json && json.code !== undefined && Number(json.code) !== 200) throw new Error(json.msg || ('code ' + json.code));
++        return json && json.data;
++      },
++      taskIdOf: data => data && (data.taskId || data.task_id),
++
++      parseStatus(data) {
++        const status = (data && data.status) || '';
++        const r = data && data.response;
++        const list = (r && (r.sunoData || r.data)) || [];
++        const tracks = (Array.isArray(list) ? list : []).map(t => ({
++          id: t.id || t.audioId || t.audio_url || t.audioUrl,
++          title: t.title || '',
++          tags: t.tags || '',
++          image: t.image_url || t.imageUrl || '',
++          duration: t.duration || null,
++          finalUrl: t.audio_url || t.audioUrl || '',
++          streamUrl: t.stream_url || t.stream_audio_url || t.streamAudioUrl || t.source_stream_audio_url || t.sourceStreamAudioUrl || ''
++        }));
++        if (['CREATE_TASK_FAILED', 'GENERATE_AUDIO_FAILED', 'SENSITIVE_WORD_ERROR'].indexOf(status) >= 0) {
++          return { tracks, error: data.errorMessage || status };
++        }
++        const done = status === 'SUCCESS' || (status === 'CALLBACK_EXCEPTION' && tracks.length > 0);
++        return { tracks, done, label: status };
++      }
++    }
++  };
++
++  // Suno 直接接続時の完了通知先。未設定なら、公開中のサイト（https）なら自分のサイト、
++  // ローカルで開いている時は予約ドメイン example.com を入れておく（受け取りは不要）
++  function sunoCallbackUrl(s) {
++    if (s.callbackUrl) return s.callbackUrl;
++    if (location.protocol === 'https:') return location.origin + '/suno-callback';
++    return 'https://example.com/suno-callback';
++  }
++
++  // ===== 設定 =====
++  function loadSettings() {
++    try {
++      let saved = localStorage.getItem(STORAGE_KEY);
++      if (!saved) {
++        // 以前の版（Suno のみ）の設定を引き継ぐ。プロバイダーは新しい既定の Mureka にする
++        const old = JSON.parse(localStorage.getItem(OLD_STORAGE_KEY) || 'null');
++        if (old) return Object.assign({}, DEFAULTS, old, { provider: DEFAULTS.provider });
++      }
++      return Object.assign({}, DEFAULTS, JSON.parse(saved || '{}'));
++    } catch (e) {
++      return Object.assign({}, DEFAULTS);
++    }
++  }
++  function saveSettings(s) {
++    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); } catch (e) { /* プライベートモード等 */ }
++  }
++
++  // ===== 振動の集計 =====
++  const stats = {
++    samples: [],   // { t, speed, x, y, z }  x,y,z は重力を除いた加速度
++    events: [],    // { t, speed }  振動検知（しきい値超え）
++
++    pushSample(t, speed, x, y, z) {
++      this.samples.push({ t, speed, x, y, z });
++      this.prune(t);
++    },
++    pushEvent(t, speed) {
++      this.events.push({ t, speed });
++      this.prune(t);
++    },
++    prune(now) {
++      const cut = now - CONFIG.windowMs;
++      let i = 0;
++      while (i < this.samples.length && this.samples[i].t < cut) i++;
++      if (i > 0) this.samples.splice(0, i);
++      let j = 0;
++      while (j < this.events.length && this.events[j].t < cut) j++;
++      if (j > 0) this.events.splice(0, j);
++    },
++
++    summary(now) {
++      this.prune(now);
++      const n = this.samples.length;
++      let sum = 0, peak = 0;
++      for (const s of this.samples) { sum += s.speed; if (s.speed > peak) peak = s.speed; }
++      for (const e of this.events) { if (e.speed > peak) peak = e.speed; }
++      const span = n > 1 ? (this.samples[n - 1].t - this.samples[0].t) : 0;
++      // 集計が短いうちは 1 分あたりに換算しすぎないよう、最低 20 秒として扱う
++      const minutes = Math.max(span, 20000) / 60000;
++      return {
++        seconds: Math.round(span / 1000),
++        avgSpeed: n ? sum / n : 0,
++        peakSpeed: peak,
++        events: this.events.length,
++        eventsPerMin: this.events.length / minutes,
++        hz: this.estimateHz(now)
++      };
++    },
++
++    // 揺れの周波数：分散が最大の軸のゼロ交差回数から推定（devicemotion は約60Hzなので最大約30Hz）
++    estimateHz(now) {
++      const recent = this.samples.filter(s => s.t >= now - CONFIG.hzWindowMs);
++      if (recent.length < 30) return null;
++      let best = null, bestVar = 0;
++      for (const axis of ['x', 'y', 'z']) {
++        let m = 0;
++        for (const s of recent) m += s[axis];
++        m /= recent.length;
++        let v = 0;
++        for (const s of recent) v += (s[axis] - m) * (s[axis] - m);
++        v /= recent.length;
++        if (v > bestVar) { bestVar = v; best = { axis, mean: m }; }
++      }
++      if (!best || bestVar < 1e-4) return null;
++      const dead = Math.sqrt(bestVar) * 0.2;  // 小さなノイズで数えすぎないための不感帯
++      let sign = 0, crossings = 0;
++      for (const s of recent) {
++        const d = s[best.axis] - best.mean;
++        const sg = d > dead ? 1 : (d < -dead ? -1 : 0);
++        if (sg !== 0) {
++          if (sign !== 0 && sg !== sign) crossings++;
++          sign = sg;
++        }
++      }
++      const sec = (recent[recent.length - 1].t - recent[0].t) / 1000;
++      return sec > 0 ? (crossings / 2) / sec : null;
++    }
++  };
++
++  // ===== 振動 → 曲の設計 =====
++  function buildPlan(sum, threshold, s) {
++    const thr = threshold || 0.6;
++    const avgPart = clamp(sum.avgSpeed / (thr * CONFIG.avgFullScale), 0, 1);
++    const peakPart = clamp(sum.peakSpeed / (thr * CONFIG.peakFullScale), 0, 1);
++    const energy = clamp(0.6 * avgPart + 0.4 * peakPart, 0, 1);                  // 大きさ
++    const freqNorm = clamp(sum.eventsPerMin / CONFIG.eventsFullScale, 0, 1);       // 頻度
++    const bpm = Math.round(CONFIG.bpmMin + freqNorm * (CONFIG.bpmMax - CONFIG.bpmMin));
++    const bandIndex = energy < 0.34 ? 0 : (energy < 0.67 ? 1 : 2);
++    const band = ENERGY_BANDS[bandIndex];
++    const genre = GENRES[s.genre] || GENRES.auto;
++
++    let texture = '';
++    if (sum.hz != null) {
++      if (sum.hz < 5) texture = 'deep rumbling sub bass, slow swells';
++      else if (sum.hz < 12) texture = 'punchy bassline, steady groove';
++      else texture = 'rapid hi-hats, buzzing synth arpeggios';
++    }
++
++    const parts = [];
++    if (s.provider === 'mureka' || s.instrumental) parts.push('Instrumental, no vocals');
++    parts.push(genre.styles[bandIndex], bpm + ' BPM');
++    if (texture) parts.push(texture);
++    parts.push(band.mood, 'motorcycle ride');
++    const style = parts.join(', ');
++
++    const d = new Date();
++    const hhmm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
++    const title = ('Vibe Ride ' + hhmm + ' ' + band.label + ' ' + bpm + 'BPM').slice(0, 80);
++
++    return { energy, freqNorm, bpm, band: band.name, bandLabel: band.label, hz: sum.hz, style, title };
++  }
++
++  // ===== API 呼び出し（プロキシ優先、なければ直接） =====
++  function provider(s) { return PROVIDERS[s.provider] || PROVIDERS.mureka; }
++
++  function connection(s) {
++    if (s.proxyUrl) return 'proxy';
++    if (provider(s).hasKey(s)) return 'direct';
++    return null;
++  }
++
++  function errorMessage(json, res) {
++    if (json) {
++      if (json.error && typeof json.error === 'object' && json.error.message) return json.error.message;
++      if (typeof json.error === 'string') return json.error;
++      if (json.msg) return json.msg;
++      if (json.message) return json.message;
++    }
++    return 'HTTP ' + res.status;
++  }
++
++  async function apiFetch(kind, s, arg) {
++    const mode = connection(s);
++    if (!mode) throw new Error(provider(s).label + ' の接続先が未設定です（⚙ から設定）');
++    let url, init;
++    if (mode === 'proxy') {
++      const base = s.proxyUrl.replace(/\/+$/, '');
++      const headers = {};
++      if (s.appToken) headers['X-App-Token'] = s.appToken;
++      const p = 'provider=' + encodeURIComponent(s.provider);
++      if (kind === 'generate') {
++        url = base + '/generate?' + p;
++        headers['Content-Type'] = 'application/json';
++        init = { method: 'POST', headers, body: JSON.stringify(arg) };
++      } else {
++        url = base + '/status?' + p + '&taskId=' + encodeURIComponent(arg);
++        init = { method: 'GET', headers };
++      }
++    } else {
++      [url, init] = provider(s).directRequest(kind, s, arg);
++    }
++    const res = await fetch(url, init);
++    let json = null;
++    try { json = await res.json(); } catch (e) { /* 本文がJSONでない */ }
++    if (!res.ok || !json) throw new Error(errorMessage(json, res));
++    return provider(s).unwrap(json);
++  }
++
++  // ===== 再生 =====
++  let audioEl = null;
++  let silentUrl = null;
++  const player = {
++    current: null,
++    queue: [],
++    pausedForWarning: false,
++    needsTap: false
++  };
++
++  function makeSilentWav() {
++    const rate = 8000, n = 800;                     // 0.1 秒の無音
++    const buf = new ArrayBuffer(44 + n * 2);
++    const v = new DataView(buf);
++    const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
++    w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
++    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
++    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true);
++    v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
++    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
++  }
++
++  function ensureAudio() {
++    if (audioEl) return audioEl;
++    audioEl = new Audio();
++    audioEl.preload = 'auto';
++    audioEl.setAttribute('playsinline', '');
++    audioEl.addEventListener('ended', () => { if (player.current) playNext(); });
++    audioEl.addEventListener('error', onAudioError);
++    audioEl.addEventListener('playing', () => { player.needsTap = false; emit(); });
++    return audioEl;
++  }
++
++  function onAudioError() {
++    const t = player.current;
++    if (!t) return;
++    // ストリーミングURLで失敗し、完成版URLがあればそちらで再試行
++    if (t.playing === 'stream' && t.finalUrl) {
++      startTrack(t, 'final');
++      return;
++    }
++    console.warn('曲の再生に失敗:', t.title);
++    playNext();
++  }
++
++  function startTrack(t, which) {
++    const el = ensureAudio();
++    const url = which === 'stream' ? t.streamUrl : t.finalUrl;
++    t.playing = which;
++    player.current = t;
++    el.src = url;
++    const p = el.play();
++    if (p && p.catch) {
++      p.catch(err => {
++        if (err && err.name === 'NotAllowedError') {
++          player.needsTap = true;   // iOS: ユーザー操作が必要（画面の▶で再開）
++          emit();
++        } else if (err && err.name !== 'AbortError') {
++          console.warn('play() 失敗:', err);
++        }
++      });
++    }
++    state.phase = 'playing';
++    emit();
++  }
++
++  function playTrack(t) {
++    // 完成版があれば完成版、なければストリーミングで「届き次第」再生
++    if (t.finalUrl) startTrack(t, 'final');
++    else startTrack(t, 'stream');
++  }
++
++  function playNext() {
++    const next = player.queue.shift();
++    if (next) { playTrack(next); return; }
++    player.current = null;
++    if (audioEl) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); }
++    state.phase = state.inFlight ? 'generating' : (settings.enabled ? 'idle' : 'off');
++    emit();
++  }
++
++  function deliver(track) {
++    const replace = settings.switchMode === 'immediate' || !player.current;
++    // すぐ切り替えるモードでは、前の振動から作った待ち曲は捨てて最新の振動の曲を優先
++    if (settings.switchMode === 'immediate') player.queue = [];
++    if (replace && !player.pausedForWarning) {
++      playTrack(track);
++    } else if (replace && player.pausedForWarning) {
++      // 警告中に届いた曲は、警告が終わってから先頭で再生
++      player.queue.unshift(track);
++      player.current = null;
++      if (audioEl) audioEl.pause();
++    } else {
++      player.queue.push(track);
++      emit();
++    }
++  }
++
++  // ===== 生成タスク =====
++  const state = {
++    phase: 'off',        // off | idle | generating | playing | error
++    message: '',
++    inFlight: null,      // { taskId, startedAt, plan, delivered:Set, gen, provider }
++    lastRequestAt: 0,
++    count: 0,
++    lastPlan: null,
++    lastSummary: null,
++    lastError: ''
++  };
++  let settings = loadSettings();
++  let threshold = 0.6;
++  let listeners = [];
++  let pollTimer = null;
++  let generation = 0;  // 無効化したタスクの結果を捨てるための世代番号
++
++  function emit() {
++    const snap = getState();
++    listeners.forEach(fn => { try { fn(snap); } catch (e) { console.warn(e); } });
++  }
++
++  function getState() {
++    return {
++      phase: state.phase,
++      message: state.message,
++      enabled: settings.enabled,
++      provider: settings.provider,
++      providerLabel: provider(settings).label,
++      connection: connection(settings),
++      generating: !!state.inFlight,
++      generatingFor: state.inFlight ? Math.round((Date.now() - state.inFlight.startedAt) / 1000) : 0,
++      track: player.current ? { title: player.current.title, tags: player.current.tags, mode: player.current.playing } : null,
++      queued: player.queue.length,
++      needsTap: player.needsTap,
++      pausedForWarning: player.pausedForWarning,
++      count: state.count,
++      max: settings.maxPerRide,
++      cooldownLeft: Math.max(0, Math.ceil((state.lastRequestAt + settings.cooldownSec * 1000 - Date.now()) / 1000)),
++      plan: state.lastPlan,
++      summary: stats.summary(performance.now()),
++      lastError: state.lastError
++    };
++  }
++
++  function canGenerate(force) {
++    if (!settings.enabled) return 'off';
++    if (!connection(settings)) return 'no-connection';
++    if (state.inFlight) return 'in-flight';
++    if (state.count >= settings.maxPerRide) return 'limit';
++    if (!force && state.lastRequestAt && Date.now() - state.lastRequestAt < settings.cooldownSec * 1000) return 'cooldown';
++    if (!force && settings.switchMode === 'queue' && player.queue.length > 0) return 'queued';
++    return null;
++  }
++
++  async function generate(force) {
++    const blocked = canGenerate(force);
++    if (blocked) return blocked;
++
++    const s = settings;
++    const prov = provider(s);
++    const sum = stats.summary(performance.now());
++    const plan = buildPlan(sum, threshold, s);
++    const body = prov.buildBody(plan, s);
++    const gen = ++generation;
++    state.lastSummary = sum;
++    state.lastPlan = plan;
++    state.lastRequestAt = Date.now();
++    state.count++;
++    state.inFlight = { taskId: null, startedAt: Date.now(), plan, delivered: new Set(), gen, settings: s };
++    state.lastError = '';
++    if (!player.current) state.phase = 'generating';
++    state.message = '曲を生成中…';
++    emit();
++
++    try {
++      const data = await apiFetch('generate', s, body);
++      if (gen !== generation) return 'cancelled';
++      const taskId = prov.taskIdOf(data);
++      if (!taskId) throw new Error('タスクIDが返りませんでした');
++      state.inFlight.taskId = taskId;
++      schedulePoll(gen, 1500);
++    } catch (e) {
++      if (gen !== generation) return 'cancelled';
++      state.count = Math.max(0, state.count - 1);  // 依頼自体が通らなかった分は上限に数えない
++      fail(e);
++      return 'failed';
++    }
++    return 'started';
++  }
++
++  function schedulePoll(gen, delay) {
++    clearTimeout(pollTimer);
++    pollTimer = setTimeout(() => poll(gen), delay);
++  }
++
++  async function poll(gen) {
++    const task = state.inFlight;
++    if (!task || gen !== generation) return;
++    if (Date.now() - task.startedAt > CONFIG.timeoutMs) {
++      fail(new Error('生成がタイムアウトしました'));
++      return;
++    }
++    const s = task.settings;   // 依頼した時の作曲AI・接続先で確認する
++    let data;
++    try {
++      data = await apiFetch('status', s, task.taskId);
++    } catch (e) {
++      if (gen !== generation) return;
++      // 一時的な通信エラーは続けて再試行（走行中は電波が途切れやすい）
++      console.warn('状況確認に失敗（再試行します）:', e.message);
++      schedulePoll(gen, CONFIG.pollMs * 2);
++      return;
++    }
++    if (gen !== generation) return;
++
++    const r = provider(s).parseStatus(data, task.plan);
++    for (const t of r.tracks) {
++      if (task.delivered.has(t.id)) continue;
++      if (!t.finalUrl && !t.streamUrl) continue;
++      task.delivered.add(t.id);
++      if (task.delivered.size === 1) deliver(t);   // 1曲目: 届き次第すぐ再生
++      else { player.queue.push(t); emit(); }        // 2曲目以降: 続けて再生
++    }
++    // 完成版URLが届いたら、ストリーミングで渡した曲にも控えておく（ストリームが切れた時の再試行用）
++    for (const t of r.tracks) {
++      if (!t.finalUrl) continue;
++      for (const held of [player.current].concat(player.queue)) {
++        if (held && held.id === t.id && !held.finalUrl) held.finalUrl = t.finalUrl;
++      }
++    }
++
++    if (r.error) {
++      fail(new Error(r.error));
++      return;
++    }
++    if (r.done) {
++      state.inFlight = null;
++      state.message = '';
++      if (!player.current) state.phase = 'idle';
++      emit();
++      return;
++    }
++    state.message = r.label ? '曲を生成中…（' + r.label + '）' : '曲を生成中…';
++    emit();
++    schedulePoll(gen, CONFIG.pollMs);
++  }
++
++  function fail(err) {
++    console.warn('作曲エラー:', err);
++    state.inFlight = null;
++    state.lastError = err && err.message ? err.message : String(err);
++    state.message = '';
++    if (!player.current) state.phase = 'error';
++    emit();
++  }
++
++  function cancel() {
++    generation++;
++    clearTimeout(pollTimer);
++    state.inFlight = null;
++  }
++
++  // ===== 公開API =====
++  const VibeMusic = {
++    config: CONFIG,
++    genres: GENRES,
++    providers: PROVIDERS,
++
++    getSettings() { return Object.assign({}, settings); },
++    updateSettings(patch) {
++      settings = Object.assign({}, settings, patch);
++      saveSettings(settings);
++      if (!settings.enabled) this.stop();
++      else if (state.phase === 'off') state.phase = 'idle';
++      emit();
++    },
++    setEnabled(on) { this.updateSettings({ enabled: !!on }); if (on) this.unlock(); },
++    setThreshold(v) { if (v > 0) threshold = v; },
++    onUpdate(fn) { listeners.push(fn); fn(getState()); return () => { listeners = listeners.filter(f => f !== fn); }; },
++    getState,
++
++    // 今の振動で作曲したらどうなるか（画面表示用）
++    previewPlan() { return buildPlan(stats.summary(performance.now()), threshold, settings); },
++
++    // index.html の onMotion から毎サンプル
++    pushSample(speed, x, y, z) { stats.pushSample(performance.now(), speed, x || 0, y || 0, z || 0); },
++
++    // 振動検知（しきい値超え）のたびに呼ぶ → 条件を満たせば作曲を依頼
++    onDetection(speed) {
++      stats.pushEvent(performance.now(), speed);
++      return generate(false);
++    },
++
++    // 手動生成（クールダウンを無視。生成中・上限は守る）
++    generateNow() { return generate(true); },
++
++    // ユーザー操作中に呼んで、後から自動再生できるようにする（iOS Safari 対策）
++    unlock() {
++      const el = ensureAudio();
++      if (player.current) {
++        if (el.paused && !player.pausedForWarning) el.play().catch(() => {});
++        return;
++      }
++      if (!silentUrl) silentUrl = makeSilentWav();
++      el.src = silentUrl;
++      const p = el.play();
++      if (p && p.then) p.then(() => { if (!player.current) el.pause(); }).catch(() => {});
++    },
++
++    // 画面の ▶ から（自動再生がブロックされた時）
++    resume() {
++      if (player.current && audioEl) {
++        audioEl.play().catch(() => {});
++      }
++    },
++
++    skip() { playNext(); },
++
++    stop() {
++      cancel();
++      player.queue = [];
++      player.current = null;
++      player.pausedForWarning = false;
++      if (audioEl) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); }
++      state.phase = settings.enabled ? 'idle' : 'off';
++      emit();
++    },
++
++    // 音声警告の間は一時停止（ヘルメット内でも警告をはっきり聞かせるため）
++    pauseForWarning() {
++      if (player.pausedForWarning) return;
++      player.pausedForWarning = true;
++      if (audioEl && player.current && !audioEl.paused) audioEl.pause();
++      emit();
++    },
++    resumeAfterWarning() {
++      if (!player.pausedForWarning) return;
++      player.pausedForWarning = false;
++      if (player.current && audioEl) {
++        audioEl.play().catch(() => { player.needsTap = true; emit(); });
++      } else if (player.queue.length) {
++        playNext();
++      }
++      emit();
++    },
++
++    // テスト・デバッグ用
++    _internals: { stats, buildPlan, player, state }
++  };
++
++  if (settings.enabled) state.phase = 'idle';
++  window.VibeMusic = VibeMusic;
++})();
+diff --git a/vibe-visual.js b/vibe-visual.js
+new file mode 100644
+index 0000000..a8c81b7
+--- /dev/null
++++ b/vibe-visual.js
+@@ -0,0 +1,580 @@
++/*
++ * vibe-visual.js — 振動の大きさ・頻度で変化する「光の粒子の波」アニメーション
++ *
++ *   振動：小 → 青〜シアンの穏やかな波、星空
++ *   振動：中 → 青＋オレンジの光、うねりが高くなり、空に雲（もや）が広がる
++ *   振動：大 → 紫〜マゼンタ、鋭い山と波頭のトゲ、稲妻・渦・破片
++ *
++ * 色は段階ごとに切り替えるのではなく、振動の大きさ（0〜1）に合わせて連続的に混ざる（グラデーション）。
++ * 振動の「頻度」（検知回数/分）は波の流れる速さに反映する。
++ *
++ * 使い方:
++ *   VibeVisual.init({ canvas, onLevel })
++ *   VibeVisual.setVibration(speed)   // onMotion の揺れの値（m/s）を毎サンプル
++ *   VibeVisual.pulse(strength)       // しきい値を超える振動を検知した時（0〜1）
++ *   VibeVisual.setTempo(eventsPerMin)
++ *   VibeVisual.setDemo(true)         // センサーなしで小→中→大を自動で巡回
++ */
++(function () {
++  'use strict';
++
++  const TAU = Math.PI * 2;
++  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
++  const lerp = (a, b, t) => a + (b - a) * t;
++  const smooth = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
++
++  // 実車で調整する値
++  const CONFIG = {
++    fullScale: 0.75,     // 揺れ（m/s）がこの値で大きさ最大
++    attack: 6,           // 大きくなる速さ（/秒）
++    release: 0.7,        // 落ち着く速さ（/秒）
++    levelHoldMs: 700,    // 段階表示を切り替えるまでの待ち（ちらつき防止）
++    maxDpr: 2
++  };
++
++  // 段階ごとの表示（音楽の曲調「穏やか/ノリ/激しい」と同じ区切り）
++  const LEVELS = [
++    { key: 'small', title: '振動：小', sub: '穏やかな世界が続く…', foot: '平和な旅を継続中' },
++    { key: 'mid',   title: '振動：中', sub: '空に雲が広がる…', foot: '新たなエリアが出現' },
++    { key: 'large', title: '振動：大', sub: '世界が大きく揺れる…！', foot: '特別なイベントが発生！' }
++  ];
++  const levelOf = I => (I < 0.34 ? 0 : (I < 0.67 ? 1 : 2));
++  const PEAK_Z = 0.34;
++
++  // パレット：[深い色, 中間, 波頭, 差し色]
++  const PALETTES = [
++    ['#0a4a86', '#1db4ea', '#c4f7ff', '#5fe8ff'],   // 小：青〜シアン
++    ['#1b4cb0', '#5aa6ff', '#fff0d8', '#ff9a3c'],   // 中：青＋オレンジ
++    ['#3b3fe6', '#9b3cff', '#ffe6f6', '#ff6fb0']    // 大：電光ブルー＋紫＋ピンク
++  ];
++  const SKY = [
++    { top: [1, 2, 6], hor: [3, 14, 30] },
++    { top: [2, 3, 9], hor: [18, 14, 30] },
++    { top: [5, 1, 12], hor: [30, 8, 46] }
++  ];
++
++  const hexRgb = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
++  const PAL_RGB = PALETTES.map(p => p.map(hexRgb));
++  const mix3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
++  const rgba = (c, a) => 'rgba(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ',' + a.toFixed(3) + ')';
++
++  // 3つのパレットを I（0〜1）で連続的に混ぜる
++  function paletteColor(I, idx) {
++    const f = clamp(I, 0, 1) * 2;
++    const a = Math.min(1, Math.floor(f));
++    return mix3(PAL_RGB[a][idx], PAL_RGB[a + 1][idx], f - a);
++  }
++  function skyColor(I, key) {
++    const f = clamp(I, 0, 1) * 2;
++    const a = Math.min(1, Math.floor(f));
++    return mix3(SKY[a][key], SKY[a + 1][key], f - a);
++  }
++
++  // 疑似乱数ノイズ
++  function hash(x, y) { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); }
++  function vnoise(x, y) {
++    const xi = Math.floor(x), yi = Math.floor(y);
++    const xf = x - xi, yf = y - yi;
++    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
++    const a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
++    return (lerp(lerp(a, b, u), lerp(c, d, u), v)) * 2 - 1;
++  }
++
++  // 光の粒（にじみ）を色ごとに事前に描いておく（毎フレームのグラデーション生成を避ける）
++  function makeSprite(rgb) {
++    const s = 64, c = document.createElement('canvas');
++    c.width = c.height = s;
++    const g = c.getContext('2d');
++    const grd = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
++    grd.addColorStop(0, 'rgba(255,255,255,0.95)');
++    grd.addColorStop(0.18, rgba(rgb, 0.85));
++    grd.addColorStop(0.45, rgba(rgb, 0.25));
++    grd.addColorStop(1, rgba(rgb, 0));
++    g.fillStyle = grd;
++    g.fillRect(0, 0, s, s);
++    return c;
++  }
++
++  const S = {
++    canvas: null, ctx: null, W: 0, H: 0, dpr: 1,
++    I: 0, peakIn: 0, demo: false, demoStart: 0, demoPeriod: 24,
++    tempo: 1, t: 0, last: 0, running: false, raf: 0,
++    cols: 110, rows: 36, baseCols: 110, baseRows: 36, frameAvg: 16, lastAdapt: 0,
++    pulses: [], bolts: [], debris: [], flash: 0,
++    stars: [], clouds: [], sprites: [], colorStyles: [], bokeh: [], dust: [],
++    bloom: null, bloomCtx: null,
++    level: 0, candidate: 0, candidateSince: 0, onLevel: null,
++    reduced: false
++  };
++
++  // ===== 波の高さ =====
++  // x: 0（左）〜1（右）, z: 0（手前）〜1（奥）
++  function height(x, z, t, I) {
++    const sp = S.tempo * (0.8 + 0.6 * I);
++    let h = 0.10 * Math.sin(x * 6.0 + t * 0.8 * sp + z * 5.0)
++          + 0.07 * Math.sin(x * 13.0 - t * 1.2 * sp + z * 11.0)
++          + 0.05 * vnoise(x * 6 + t * 0.3 * sp, z * 6);
++    h *= 0.55 + 1.5 * I;                            // 振動が大きいほどうねりが大きい
++
++    // 右寄りの山（振動が大きいほど高く鋭く）
++    const sx = lerp(0.24, 0.12, I), sz = lerp(0.32, 0.2, I);
++    const dx = (x - 0.62) / sx, dz = (z - PEAK_Z) / sz;
++    const peak = Math.exp(-(dx * dx + dz * dz)) * (0.1 + 0.95 * Math.pow(I, 1.3));
++    h += peak;
++
++    // 波頭のトゲ（振動：中〜大で増える）
++    if (I > 0.25) {
++      const n = vnoise(x * 42 + t * 1.6 * sp, z * 30 - t * 0.8);
++      h += Math.max(0, n) * (I - 0.25) * 0.4 * (0.35 + peak * 1.6);
++    }
++
++    // 振動を検知した時の衝撃の波紋
++    for (const p of S.pulses) {
++      const age = t - p.t0;
++      const d = Math.hypot((x - p.x) * 1.6, z - p.z);
++      const ring = d - age * 0.7;
++      h += p.a * Math.exp(-ring * ring * 70) * Math.exp(-age * 1.4);
++    }
++    return h;
++  }
++
++  // 疑似3Dの投影（奥ほど小さく、地平線へ）
++  function project(x, z, h) {
++    const W = S.W, H = S.H;
++    const horizon = H * 0.3;
++    const near = Math.pow(1 - z, 1.5);              // 0（奥）〜1（手前）
++    const p = 0.25 + 0.75 * near;
++    const sx = (x - 0.5) * W * (1.2 + 0.4 * near) + W / 2;
++    const amp = Math.max(H, W * 0.45) * 0.42;      // 横長の画面でも山が低くならないように
++    const sy = horizon + near * (H - horizon) * 1.05 - h * amp * p;
++    return [sx, sy, p];
++  }
++
++  // ===== 背景（空・星・雲・渦） =====
++  function drawSky(ctx, I, t) {
++    const W = S.W, H = S.H;
++    const top = skyColor(I, 'top'), hor = skyColor(I, 'hor');
++    const g = ctx.createLinearGradient(0, 0, 0, H);
++    g.addColorStop(0, rgba(top, 1));
++    g.addColorStop(0.3, rgba(mix3(hor, [255, 255, 255], S.flash * 0.25), 1));
++    g.addColorStop(0.62, rgba(mix3(top, hor, 0.35), 1));
++    g.addColorStop(1, rgba(top, 1));
++    ctx.globalCompositeOperation = 'source-over';
++    ctx.fillStyle = g;
++    ctx.fillRect(0, 0, W, H);
++
++    ctx.globalCompositeOperation = 'lighter';
++    // 星（穏やかな時ほど見える）
++    const starA = 1 - smooth(0.45, 0.95, I) * 0.75;
++    for (const s of S.stars) {
++      const a = starA * (0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * s.rate + s.phase)));
++      ctx.fillStyle = 'rgba(200,230,255,' + (a * s.b).toFixed(3) + ')';
++      ctx.fillRect(s.x * W, s.y * H, s.r * S.dpr, s.r * S.dpr);
++    }
++
++    // 雲・もや（振動：中で広がり、大では紫がかる）
++    const cloudA = smooth(0.2, 0.55, I) * (1 - 0.35 * smooth(0.8, 1, I));
++    if (cloudA > 0.01) {
++      const warm = mix3([255, 150, 70], [190, 70, 255], smooth(0.6, 0.95, I));
++      for (const c of S.clouds) {
++        const cx = ((c.x + t * c.v) % 1.4 - 0.2) * W;
++        const cy = c.y * H, r = c.r * Math.max(W, H);
++        const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
++        gr.addColorStop(0, rgba(warm, 0.16 * cloudA * c.a));
++        gr.addColorStop(1, rgba(warm, 0));
++        ctx.fillStyle = gr;
++        ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
++      }
++    }
++
++    // 渦（振動：大）
++    const swirlA = smooth(0.62, 0.95, I);
++    if (swirlA > 0.01) {
++      const cx = W * 0.82, cy = H * 0.17, R = Math.min(W, H) * 0.28;
++      const n = 220;
++      for (let k = 0; k < n; k++) {
++        const a = k / n, arm = k % 3;
++        const r = R * Math.pow(a, 0.8);
++        const th = a * TAU * 2.2 - t * 0.9 + arm * TAU / 3;
++        const x = cx + Math.cos(th) * r, y = cy + Math.sin(th) * r * 0.55;
++        const sz = S.dpr * (3 + 9 * (1 - a));
++        ctx.globalAlpha = swirlA * (0.55 - 0.4 * a);
++        ctx.drawImage(S.sprites[2 * 4 + (k % 2 ? 1 : 3)], x - sz / 2, y - sz / 2, sz, sz);
++      }
++      ctx.globalAlpha = 1;
++    }
++  }
++
++  // ===== 粒子の波 =====
++  function drawWaves(ctx, I, t) {
++    const cols = S.cols, rows = S.rows;
++    const xs = new Float32Array(cols), ys = new Float32Array(cols), ps = new Float32Array(cols), hs = new Float32Array(cols);
++    const bins = [];
++    for (let b = 0; b < 12; b++) bins.push(new Path2D());
++    const glows = [];
++    const f = clamp(I, 0, 1) * 2;
++    const palA = Math.min(1, Math.floor(f)), frac = f - palA;
++    const deepC = paletteColor(I, 0), midC = paletteColor(I, 1), accC = paletteColor(I, 3);
++    const crest = 0.28 + 0.25 * (1 - I);
++    ctx.globalCompositeOperation = 'lighter';
++
++    for (let r = 0; r < rows; r++) {
++      const z = 1 - r / (rows - 1);                 // 奥から手前へ
++      for (let i = 0; i < cols; i++) {
++        const x = i / (cols - 1);
++        const h = height(x, z, t, I);
++        const pr = project(x, z, h);
++        xs[i] = pr[0]; ys[i] = pr[1]; ps[i] = pr[2]; hs[i] = h;
++      }
++      const near = ps[0];
++
++      // 光の筋（行ごとの線）。左側ほど差し色（オレンジ等）が混ざる
++      const lineGrad = ctx.createLinearGradient(xs[0], 0, xs[cols - 1], 0);
++      const warmLeft = mix3(midC, accC, 0.35 + 0.45 * smooth(0.15, 0.6, I));
++      lineGrad.addColorStop(0, rgba(warmLeft, 0.1 + 0.28 * near));
++      lineGrad.addColorStop(0.55, rgba(midC, 0.08 + 0.22 * near));
++      lineGrad.addColorStop(1, rgba(mix3(deepC, accC, 0.4), 0.08 + 0.2 * near));
++      ctx.strokeStyle = lineGrad;
++      ctx.lineWidth = S.dpr * (0.5 + 1.3 * near);
++      ctx.beginPath();
++      ctx.moveTo(xs[0], ys[0]);
++      for (let i = 1; i < cols; i++) ctx.lineTo(xs[i], ys[i]);
++      ctx.stroke();
++
++      // 粒。色は「パレットの組（振動の大きさで混ぜる）× 高さ」で選ぶ
++      for (let i = 0; i < cols; i++) {
++        const hr = hash(i * 1.37, r * 2.11);
++        const pal = (hr < frac ? palA + 1 : palA);
++        const h = hs[i];
++        let tone = h > crest ? 2 : (h > crest * 0.35 ? 1 : 0);
++        if (tone < 2 && hash(i * 3.1, r * 0.7) < (0.5 - (i / cols)) * 0.6 * (0.4 + I)) tone = 3;   // 左の暖色の筋
++        const b = pal * 4 + tone;
++        const s = S.dpr * (0.6 + 1.7 * ps[i]) * (tone === 2 ? 1.4 : 1);
++        bins[b].rect(xs[i] - s / 2, ys[i] - s / 2, s, s);
++        if (tone === 2 && glows.length < 600) glows.push(b, xs[i], ys[i], ps[i], h);
++        // 波頭から舞い上がるしぶき（振動が大きいほど多く高い）
++        if (tone === 2) {
++          const nSpray = (hr * 7 | 0) % (1 + Math.round(1 + I * 3));
++          for (let q = 0; q < nSpray; q++) {
++            const rx = hash(i + q * 13.7, r + S.t * 3.1), ry = hash(r + q * 7.3, i - S.t * 2.3);
++            const ox = (rx - 0.5) * S.dpr * 14 * ps[i];
++            const oy = -ry * ry * S.H * (0.02 + 0.07 * I) * ps[i];
++            const ss = s * (0.4 + 0.5 * rx);
++            bins[pal * 4 + 2].rect(xs[i] + ox - ss / 2, ys[i] + oy - ss / 2, ss, ss);
++          }
++        }
++      }
++    }
++
++    for (let b = 0; b < 12; b++) {
++      ctx.fillStyle = S.colorStyles[b];
++      ctx.fill(bins[b]);
++    }
++
++    // 波頭のにじみ
++    for (let k = 0; k < glows.length; k += 5) {
++      const b = glows[k], x = glows[k + 1], y = glows[k + 2], p = glows[k + 3];
++      const g = S.dpr * (5 + 20 * p * (0.45 + I));
++      ctx.globalAlpha = 0.35 + 0.35 * p;
++      ctx.drawImage(S.sprites[b], x - g / 2, y - g / 2, g, g);
++    }
++    ctx.globalAlpha = 1;
++  }
++
++  // ===== 漂う光の粒（山のまわりを舞う） =====
++  function drawDust(ctx, I, dt) {
++    ctx.globalCompositeOperation = 'lighter';
++    const f = clamp(I, 0, 1) * 2, palA = Math.min(1, Math.floor(f)), frac = f - palA;
++    for (const d of S.dust) {
++      d.life += dt * d.speed * (0.6 + I);
++      if (d.life > 1) { d.life = 0; d.x = 0.3 + Math.random() * 0.65; d.z = 0.15 + Math.random() * 0.5; }
++      const h = height(d.x, d.z, S.t, I) + d.life * (0.15 + 0.5 * I);
++      const pr = project(d.x + Math.sin(S.t + d.seed) * 0.01, d.z, h);
++      const pal = d.seed % 1 < frac ? palA + 1 : palA;
++      const g = S.dpr * (2 + 6 * pr[2]) * (0.6 + I);
++      ctx.globalAlpha = Math.sin(Math.PI * d.life) * (0.25 + 0.55 * I);
++      ctx.drawImage(S.sprites[pal * 4 + (d.seed * 10 % 2 < 1 ? 2 : 1)], pr[0] - g / 2, pr[1] - g / 2, g, g);
++    }
++    ctx.globalAlpha = 1;
++  }
++
++  // ===== 光のにじみ（縮小して拡大し直すだけの軽いブルーム） =====
++  function drawBloom(ctx, I) {
++    if (!S.bloom) return;
++    const bw = S.bloom.width, bh = S.bloom.height;
++    S.bloomCtx.globalCompositeOperation = 'copy';
++    S.bloomCtx.drawImage(S.canvas, 0, 0, bw, bh);
++    ctx.globalCompositeOperation = 'lighter';
++    ctx.globalAlpha = 0.45 + 0.25 * I;
++    ctx.drawImage(S.bloom, 0, 0, S.W, S.H);
++    ctx.globalAlpha = 1;
++  }
++
++  // ===== 手前のボケた大きな粒と、足元のもや =====
++  function drawForeground(ctx, I, t) {
++    const W = S.W, H = S.H;
++    ctx.globalCompositeOperation = 'lighter';
++    const fogC = paletteColor(I, 1);
++    const fg = ctx.createLinearGradient(0, H * 0.72, 0, H);
++    fg.addColorStop(0, rgba(fogC, 0));
++    fg.addColorStop(1, rgba(fogC, 0.16 + 0.12 * I));
++    ctx.fillStyle = fg;
++    ctx.fillRect(0, H * 0.72, W, H * 0.28);
++    const f = clamp(I, 0, 1) * 2, palA = Math.min(1, Math.floor(f)), frac = f - palA;
++    for (const b of S.bokeh) {
++      const x = ((b.x + t * b.v) % 1.2 - 0.1) * W;
++      const y = (b.y + Math.sin(t * 0.5 + b.seed) * 0.01) * H;
++      const r = b.r * Math.min(W, H);
++      const pal = b.seed % 1 < frac ? palA + 1 : palA;
++      ctx.globalAlpha = b.a * (0.5 + 0.5 * I);
++      ctx.drawImage(S.sprites[pal * 4 + 1], x - r, y - r, r * 2, r * 2);
++    }
++    ctx.globalAlpha = 1;
++  }
++
++  // ===== 稲妻・破片 =====
++  function makeBolt(x0, y0, x1, y1, spread) {
++    let pts = [[x0, y0], [x1, y1]];
++    for (let depth = 0; depth < 6; depth++) {
++      const next = [pts[0]];
++      for (let i = 1; i < pts.length; i++) {
++        const a = pts[i - 1], b = pts[i];
++        const mx = (a[0] + b[0]) / 2 + (Math.random() - 0.5) * spread;
++        const my = (a[1] + b[1]) / 2 + (Math.random() - 0.5) * spread * 0.3;
++        next.push([mx, my], b);
++      }
++      pts = next;
++      spread *= 0.55;
++    }
++    return pts;
++  }
++
++  function spawnBolt() {
++    const W = S.W, H = S.H;
++    const target = project(0.62, PEAK_Z, height(0.62, PEAK_Z, S.t, S.I));
++    const x0 = W * (0.15 + Math.random() * 0.8);
++    const main = makeBolt(x0, -10, target[0] + (Math.random() - 0.5) * W * 0.3, target[1] - H * 0.05, W * 0.25);
++    const branches = [];
++    for (let k = 0; k < 2; k++) {
++      const from = main[(Math.random() * main.length * 0.7) | 0];
++      branches.push(makeBolt(from[0], from[1], from[0] + (Math.random() - 0.5) * W * 0.35, from[1] + H * (0.1 + Math.random() * 0.2), W * 0.08));
++    }
++    S.bolts.push({ paths: [main].concat(branches), life: 0.5, age: 0 });
++    S.flash = Math.min(1, S.flash + (S.reduced ? 0.15 : 0.6));
++  }
++
++  function drawBolts(ctx, dt) {
++    ctx.globalCompositeOperation = 'lighter';
++    for (const b of S.bolts) {
++      b.age += dt;
++      const a = Math.max(0, 1 - b.age / b.life) * (0.6 + 0.4 * Math.random());
++      const passes = [[10, 'rgba(150,80,255,', 0.18], [4, 'rgba(190,130,255,', 0.5], [1.4, 'rgba(240,235,255,', 1]];
++      for (const [w, col, al] of passes) {
++        ctx.lineWidth = w * S.dpr;
++        ctx.strokeStyle = col + (al * a).toFixed(3) + ')';
++        for (const path of b.paths) {
++          ctx.beginPath();
++          ctx.moveTo(path[0][0], path[0][1]);
++          for (let i = 1; i < path.length; i++) ctx.lineTo(path[i][0], path[i][1]);
++          ctx.stroke();
++        }
++      }
++    }
++    S.bolts = S.bolts.filter(b => b.age < b.life);
++  }
++
++  function spawnDebris(n) {
++    const pk = project(0.62, PEAK_Z, height(0.62, PEAK_Z, S.t, S.I));
++    for (let k = 0; k < n; k++) {
++      const ang = -Math.PI / 2 + (Math.random() - 0.5) * 2.4;
++      const v = (0.3 + Math.random() * 0.7) * S.H * 0.9;
++      S.debris.push({
++        x: pk[0] + (Math.random() - 0.5) * S.W * 0.1, y: pk[1],
++        vx: Math.cos(ang) * v, vy: Math.sin(ang) * v,
++        rot: Math.random() * TAU, vr: (Math.random() - 0.5) * 8,
++        size: S.dpr * (2 + Math.random() * 6), life: 1.2 + Math.random() * 0.8, age: 0
++      });
++    }
++  }
++
++  function drawDebris(ctx, dt) {
++    ctx.globalCompositeOperation = 'source-over';
++    for (const d of S.debris) {
++      d.age += dt;
++      d.vy += S.H * 1.2 * dt;
++      d.x += d.vx * dt; d.y += d.vy * dt; d.rot += d.vr * dt;
++      const a = Math.max(0, 1 - d.age / d.life);
++      ctx.save();
++      ctx.translate(d.x, d.y); ctx.rotate(d.rot);
++      ctx.fillStyle = 'rgba(22,10,36,' + a.toFixed(3) + ')';
++      ctx.strokeStyle = 'rgba(255,140,200,' + (0.35 * a).toFixed(3) + ')';
++      ctx.lineWidth = S.dpr;
++      ctx.beginPath();
++      ctx.moveTo(-d.size, -d.size * 0.6); ctx.lineTo(d.size * 0.8, -d.size * 0.8);
++      ctx.lineTo(d.size, d.size * 0.5); ctx.lineTo(-d.size * 0.6, d.size);
++      ctx.closePath(); ctx.fill(); ctx.stroke();
++      ctx.restore();
++    }
++    S.debris = S.debris.filter(d => d.age < d.life && d.y < S.H + 40);
++  }
++
++  // ===== ループ =====
++  function frame(now) {
++    if (!S.running) return;
++    S.raf = requestAnimationFrame(frame);
++    const dt = Math.min(0.05, S.last ? (now - S.last) / 1000 : 0.016);
++    S.last = now;
++    S.t += dt * (S.reduced ? 0.5 : 1);
++
++    // 目標の大きさ（センサー or デモ）
++    let target;
++    if (S.demo) {
++      const ph = ((now - S.demoStart) / 1000) / S.demoPeriod;
++      target = 0.5 - 0.5 * Math.cos(ph * TAU);
++      if (Math.random() < dt * (0.3 + 1.5 * target)) VibeVisual.pulse(0.4 + 0.6 * target);
++    } else {
++      target = S.peakIn;
++    }
++    S.peakIn = 0;
++    const k = target > S.I ? CONFIG.attack : CONFIG.release;
++    S.I += (target - S.I) * (1 - Math.exp(-k * dt));
++    const I = S.I;
++
++    // 稲妻（振動：大）
++    if (I > 0.67 && Math.random() < dt * (0.25 + 2.2 * (I - 0.67))) spawnBolt();
++    S.flash = Math.max(0, S.flash - dt * 3);
++
++    const ctx = S.ctx;
++    drawSky(ctx, I, S.t);
++    drawWaves(ctx, I, S.t);
++    drawDust(ctx, I, dt);
++    drawBolts(ctx, dt);
++    drawBloom(ctx, I);
++    drawDebris(ctx, dt);
++    drawForeground(ctx, I, S.t);
++    S.pulses = S.pulses.filter(p => S.t - p.t0 < 2.5);
++
++    updateLevel(I, now);
++    adaptQuality(dt * 1000, now);
++  }
++
++  function updateLevel(I, now) {
++    const raw = levelOf(I);
++    if (raw !== S.candidate) { S.candidate = raw; S.candidateSince = now; }
++    if (S.candidate !== S.level && now - S.candidateSince > CONFIG.levelHoldMs) {
++      S.level = S.candidate;
++      if (S.onLevel) S.onLevel(LEVELS[S.level], S.level);
++    }
++    if (S.onFrame) S.onFrame(I, S.level);
++  }
++
++  // 端末が重い時は粒の数を減らす
++  function adaptQuality(ms, now) {
++    S.frameAvg = lerp(S.frameAvg, ms, 0.05);
++    if (now - S.lastAdapt < 2000) return;
++    if (S.frameAvg > 24 && S.cols > 48) {
++      S.cols -= 12; S.rows = Math.max(18, S.rows - 3); S.lastAdapt = now;
++    } else if (S.frameAvg < 14 && S.cols < S.baseCols) {
++      S.cols += 6; S.rows = Math.min(S.baseRows, S.rows + 1); S.lastAdapt = now;
++    }
++  }
++
++  function resize() {
++    const c = S.canvas, rect = c.getBoundingClientRect();
++    S.dpr = Math.min(CONFIG.maxDpr, window.devicePixelRatio || 1);
++    S.W = Math.max(1, Math.round(rect.width * S.dpr));
++    S.H = Math.max(1, Math.round(rect.height * S.dpr));
++    c.width = S.W; c.height = S.H;
++    if (!S.bloom) { S.bloom = document.createElement('canvas'); S.bloomCtx = S.bloom.getContext('2d'); }
++    S.bloom.width = Math.max(1, Math.round(S.W / 6));
++    S.bloom.height = Math.max(1, Math.round(S.H / 6));
++    S.bloomCtx.imageSmoothingEnabled = true;
++  }
++
++  function seedScene() {
++    S.stars = [];
++    for (let i = 0; i < 140; i++) {
++      S.stars.push({ x: Math.random(), y: Math.random() * 0.42, r: Math.random() < 0.85 ? 1 : 2, b: 0.4 + Math.random() * 0.6, rate: 0.5 + Math.random() * 2, phase: Math.random() * TAU });
++    }
++    S.clouds = [];
++    for (let i = 0; i < 7; i++) {
++      S.clouds.push({ x: Math.random() * 1.4, y: 0.12 + Math.random() * 0.25, r: 0.12 + Math.random() * 0.18, v: 0.004 + Math.random() * 0.01, a: 0.6 + Math.random() * 0.4 });
++    }
++    S.dust = [];
++    for (let i = 0; i < 160; i++) {
++      S.dust.push({ x: 0.3 + Math.random() * 0.65, z: 0.15 + Math.random() * 0.5, life: Math.random(), speed: 0.15 + Math.random() * 0.35, seed: Math.random() * 10 });
++    }
++    S.bokeh = [];
++    for (let i = 0; i < 18; i++) {
++      S.bokeh.push({ x: Math.random() * 1.2, y: 0.78 + Math.random() * 0.22, r: 0.02 + Math.random() * 0.05, v: 0.005 + Math.random() * 0.015, a: 0.08 + Math.random() * 0.12, seed: Math.random() * 10 });
++    }
++    S.sprites = []; S.colorStyles = [];
++    for (let p = 0; p < 3; p++) {
++      for (let k = 0; k < 4; k++) {
++        S.sprites.push(makeSprite(PAL_RGB[p][k]));
++        S.colorStyles.push(rgba(PAL_RGB[p][k], k === 2 ? 0.95 : 0.75));
++      }
++    }
++  }
++
++  const VibeVisual = {
++    config: CONFIG,
++    levels: LEVELS,
++
++    init(opts) {
++      S.canvas = opts.canvas;
++      S.ctx = S.canvas.getContext('2d');
++      S.onLevel = opts.onLevel || null;
++      S.onFrame = opts.onFrame || null;
++      S.reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
++      seedScene();
++      resize();
++      if (window.ResizeObserver) new ResizeObserver(resize).observe(S.canvas);
++      else window.addEventListener('resize', resize);
++      document.addEventListener('visibilitychange', () => {
++        if (document.hidden) this.stop(); else this.start();
++      });
++      if (S.onLevel) S.onLevel(LEVELS[0], 0);
++      this.start();
++    },
++
++    start() {
++      if (S.running) return;
++      S.running = true; S.last = 0;
++      S.raf = requestAnimationFrame(frame);
++    },
++    stop() { S.running = false; cancelAnimationFrame(S.raf); },
++
++    // onMotion から毎サンプル。フレームごとに最大値を拾う
++    setVibration(speed) {
++      const v = clamp(speed / CONFIG.fullScale, 0, 1);
++      if (v > S.peakIn) S.peakIn = v;
++    },
++
++    // しきい値を超える振動（strength 0〜1）
++    pulse(strength) {
++      const s = clamp(strength, 0, 1);
++      S.pulses.push({ x: 0.35 + Math.random() * 0.5, z: 0.25 + Math.random() * 0.4, a: 0.12 + 0.25 * s, t0: S.t });
++      if (S.pulses.length > 6) S.pulses.shift();
++      if (S.I > 0.5) spawnDebris(Math.round(6 + 16 * s * S.I));
++      if (S.I > 0.67 && s > 0.6 && Math.random() < 0.6) spawnBolt();
++    },
++
++    // 振動の頻度（検知回数/分）→ 波の流れる速さ
++    setTempo(eventsPerMin) {
++      S.tempo = 0.7 + clamp((eventsPerMin || 0) / 20, 0, 1) * 1.6;
++    },
++
++    setDemo(on, opts) {
++      S.demo = !!on;
++      S.demoStart = performance.now();
++      if (opts && opts.period) S.demoPeriod = opts.period;
++    },
++    isDemo() { return S.demo; },
++    getIntensity() { return S.I; },
++    getLevel() { return S.level; },
++    _state: S
++  };
++
++  window.VibeVisual = VibeVisual;
++})();

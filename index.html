@@ -77,15 +77,16 @@
 
     /* ===== ヘッダー ===== */
     .header {
-      height: 56px;
-      background: var(--gm-surface);
-      border-bottom: 1px solid var(--gm-border);
+      position: fixed; top: 0; left: 0; right: 0;
+      height: calc(48px + env(safe-area-inset-top, 0px));
+      padding-top: env(safe-area-inset-top, 0px);
+      background: linear-gradient(rgba(2,3,10,0.7), rgba(2,3,10,0));
+      border-bottom: none;
       display: flex;
       align-items: center;
       padding: 0 16px;
       gap: 10px;
       flex-shrink: 0;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.5);
       z-index: 10;
     }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--gm-border); flex-shrink: 0; transition: background 0.3s; }
@@ -117,57 +118,18 @@
     /* #map { flex: 1; min-height: 0; } */
 
     /* ===== 振動アニメーション ===== */
-    #stage { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #02030a; }
+    #stage { position: fixed; inset: 0; overflow: hidden; background: #02030a; z-index: 0; }
     #vibe-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-    .vibe-badge, .vibe-foot {
-      --lv: #38e8ff;
-      position: absolute; left: 50%; transform: translateX(-50%);
-      display: flex; align-items: center; gap: 12px;
-      color: #fff; white-space: nowrap; pointer-events: none;
-      border: 1.5px solid var(--lv);
-      background: rgba(4, 8, 20, 0.45);
-      -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
-      box-shadow: 0 0 14px color-mix(in srgb, var(--lv) 55%, transparent), inset 0 0 10px color-mix(in srgb, var(--lv) 25%, transparent);
-      transition: border-color .6s, box-shadow .6s;
-    }
-    .vibe-badge { top: 14px; padding: 10px 22px; border-radius: 16px; }
-    .vibe-foot { bottom: 14px; padding: 8px 20px; border-radius: 99px; font-size: 14px; font-weight: 600; }
-    .lv-small { --lv: #38e8ff; }
-    .lv-mid   { --lv: #ffb547; }
-    .lv-large { --lv: #ff4d6a; }
-    .wave-icon { width: 58px; height: 26px; flex-shrink: 0; overflow: visible; }
-    .wave-icon path { fill: none; stroke: var(--lv); stroke-width: 2; stroke-linejoin: round; filter: drop-shadow(0 0 3px var(--lv)); transition: stroke .6s; }
-    .vibe-title { font-size: 22px; font-weight: 800; letter-spacing: 0.04em; text-shadow: 0 0 10px var(--lv); }
-    .vibe-sub { font-size: 12px; font-weight: 600; opacity: 0.92; margin-top: 2px; }
-    .foot-icon { font-size: 18px; line-height: 1; }
-    .lv-mid .foot-icon { color: #ffd36b; text-shadow: 0 0 8px #ffb547; }
-    .vibe-swap { animation: vibe-swap .6s ease; }
-    @keyframes vibe-swap { 0% { opacity: 0; transform: translateX(-50%) translateY(-6px); } 100% { opacity: 1; transform: translateX(-50%) translateY(0); } }
     .demo-btn { font-size: 11px; font-weight: 700; color: var(--gm-muted); background: transparent; border: 1px solid var(--gm-border); border-radius: 99px; padding: 4px 10px; cursor: pointer; flex-shrink: 0; }
     .demo-btn.on { color: #05070f; background: #38e8ff; border-color: #38e8ff; }
 
     /* ===== 下部パネル ===== */
     .panel {
-      background: var(--gm-surface);
-      border-top: 1px solid var(--gm-border);
-      padding: 10px 16px;
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+      background: linear-gradient(rgba(2,3,10,0), rgba(2,3,10,0.75) 45%);
+      padding: 18px 16px;
       padding-bottom: calc(10px + var(--safe-bottom));
-      flex-shrink: 0;
-      box-shadow: 0 -1px 4px rgba(0,0,0,0.08);
     }
-    .meter-row { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
-    .speed-box { background: #121726; border: 1px solid var(--gm-border); border-radius: 8px; padding: 6px 12px; text-align: center; min-width: 80px; flex-shrink: 0; }
-    .speed-label { font-size: 9px; color: var(--gm-muted); margin-bottom: 2px; letter-spacing: 0.05em; }
-    .speed-val   { font-size: 20px; font-weight: 500; color: var(--gm-text); line-height: 1; transition: color 0.2s; font-family: 'Roboto Mono', monospace; }
-    .speed-unit  { font-size: 9px; color: var(--gm-muted); }
-    .meter-wrap { flex: 1; }
-    .meter-label-row { display: flex; justify-content: space-between; margin-bottom: 4px; }
-    .meter-label { font-size: 9px; color: var(--gm-muted); }
-    .meter-track { height: 6px; background: #1f2535; border-radius: 99px; overflow: hidden; }
-    .meter-fill  { height: 100%; border-radius: 99px; width: 0%; background: var(--gm-muted); transition: width 0.08s ease, background 0.2s; }
-    .info-row { display: flex; align-items: center; gap: 8px; }
-    .gps-text  { font-size: 10px; color: var(--gm-muted); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .move-text { font-size: 10px; color: var(--gm-blue); flex-shrink: 0; white-space: nowrap; }
     .clear-btn { font-size: 12px; color: var(--gm-blue); background: transparent; border: 1px solid var(--gm-blue); border-radius: 6px; padding: 4px 12px; cursor: pointer; flex-shrink: 0; }
     .clear-btn:active { background: rgba(26,115,232,0.08); }
 
@@ -248,7 +210,7 @@
     .popup-coords { color: var(--gm-muted); font-size: 10px; }
 
     /* ===== 音楽（作曲AI） ===== */
-    .music-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--gm-border); }
+    .music-row { display: flex; align-items: center; gap: 8px; }
     .music-toggle { font-size: 12px; font-weight: 700; border-radius: 99px; padding: 6px 12px; cursor: pointer; flex-shrink: 0; border: 1px solid var(--gm-border); background: #161b2a; color: var(--gm-muted); }
     .music-toggle.on { background: #7b1fa2; border-color: #7b1fa2; color: #fff; }
     .music-info { flex: 1; min-width: 0; }
@@ -289,9 +251,10 @@
   <div class="perm-icon">🏍️</div>
   <div class="perm-title">振動<span>検知</span>マップ</div>
   <div class="perm-desc">
-    タップしてセンサーの権限を許可してください。<br><br>
+    タップしてセンサーと位置情報の権限を許可してください。<br><br>
     バイクの振動に合わせて、光の波の世界が<br>
-    穏やかに、時に大きく揺れ動きます。
+    穏やかに、時に大きく揺れ動きます。<br>
+    振動を検知した場所に近づくと、音声でお知らせします。
     <!-- 【コメント化】地図記録の説明
     移動を検知すると振動センサーが起動し、<br>
     0.6 m/s 超の振動を地図に記録します。
@@ -319,17 +282,6 @@
 <!-- ===== 振動アニメーション ===== -->
 <div id="stage">
   <canvas id="vibe-canvas" aria-label="振動に合わせて変化する光の波のアニメーション"></canvas>
-  <div class="vibe-badge lv-small" id="vibe-badge">
-    <svg class="wave-icon" viewBox="0 0 58 26" aria-hidden="true"><path id="vibe-wave-path" d="M0 13 L58 13"/></svg>
-    <div>
-      <div class="vibe-title" id="vibe-title">振動：小</div>
-      <div class="vibe-sub" id="vibe-sub">穏やかな世界が続く…</div>
-    </div>
-  </div>
-  <div class="vibe-foot lv-small" id="vibe-foot">
-    <span class="foot-icon" id="vibe-foot-icon">🌱</span>
-    <span id="vibe-foot-text">平和な旅を継続中</span>
-  </div>
 </div>
 
 <!-- 警告アラート -->
@@ -363,36 +315,8 @@
   @keyframes flash-bg { from{opacity:0} to{opacity:1} }
 </style>
 
-<!-- ===== 下部パネル ===== -->
+<!-- ===== 下部パネル（音楽の操作。アニメーションの上に重ねる） ===== -->
 <div class="panel">
-  <div class="meter-row">
-    <div class="speed-box" id="speed-box">
-      <div class="speed-label">VELOCITY</div>
-      <div class="speed-val" id="speed-val">0.000</div>
-      <div class="speed-unit">m/s</div>
-      <div id="level-badge" style="
-        margin-top:4px; font-size:11px; font-weight:700;
-        padding:2px 8px; border-radius:99px;
-        display:inline-block; transition:all 0.3s;
-        color:#8a93a8; background:#161b2a;
-      ">--</div>
-    </div>
-    <div class="meter-wrap">
-      <div class="meter-label-row">
-        <span class="meter-label">0</span>
-        <span class="meter-label" id="meter-mid-label">--</span>
-        <span class="meter-label" id="meter-max-label">-- m/s</span>
-      </div>
-      <div class="meter-track">
-        <div class="meter-fill" id="meter-fill"></div>
-      </div>
-    </div>
-  </div>
-  <div class="info-row">
-    <div class="gps-text" id="gps-text">GPS待機中...</div>
-    <div class="move-text" id="move-text">-- km/h</div>
-
-  </div>
   <!-- 振動から作曲（Mureka / Suno） -->
   <div class="music-row">
     <button class="music-toggle" id="music-toggle" onclick="toggleMusic()">🎵 OFF</button>
@@ -610,6 +534,24 @@
     return await window._firestore.load(currentVehicle);
   }
 
+  // ===== 近接警告用：振動を検知した地点の記録（地図のマーカーは出さずデータだけ扱う） =====
+  // 過去の記録を Firestore から読み込む
+  async function restoreDetectionRecords() {
+    if (!currentVehicle) return;
+    var records = await loadRecords();
+    // 読み込み中にこの走行で記録した地点も残す
+    window._cachedRecords = records.concat(window._cachedRecords || []);
+  }
+
+  // 振動を検知した地点を記録して Firestore に保存
+  async function recordDetection(speed, lat, lng) {
+    var record = { speed: speed, lat: lat, lng: lng, time: new Date().toLocaleTimeString('ja-JP') };
+    if (!window._cachedRecords) window._cachedRecords = [];
+    window._cachedRecords.push(record);
+    await waitFirestore();
+    await window._firestore.save(currentVehicle, record);
+  }
+
   async function restoreMarkers() {
     if (!currentVehicle) return;
     var records = await loadRecords();
@@ -643,9 +585,6 @@
 
     VibeMusic.setThreshold(v.threshold);
 
-    var lvs = v.levels;
-    document.getElementById('meter-mid-label').textContent = lvs[1].max.toFixed(1);
-    document.getElementById('meter-max-label').textContent = lvs[2].max.toFixed(1) + '+ m/s';
   }
 
   function backToSelect() {
@@ -665,6 +604,12 @@
   }
 
   // ===== GPS =====
+  // 表示要素が無くてもエラーにしない（速度・位置の表示は削除済み）
+  function setTextIf(id, text) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = text;
+  }
+
   function startGPS() {
     if (!navigator.geolocation) {
       setStatus('error', '位置情報未対応のブラウザです');
@@ -689,12 +634,12 @@
         }, 1000);
         setStatus('active', '現在地取得完了 — 移動を検知するとセンサー起動');
         */
-        document.getElementById('gps-text').textContent =
-          pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5);
+        setTextIf('gps-text', pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5));
       },
       function(err) {
         // setStatus('error', 'GPS取得失敗: 位置情報を許可してください');
-        document.getElementById('gps-text').textContent = 'GPS未使用（位置情報なし）';
+        setTextIf('gps-text', 'GPS未使用（位置情報なし）');
+        setStatus('waiting', '位置情報が使えないため、近接の音声警告は停止中');
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
     );
@@ -710,14 +655,13 @@
           map._located = true;
         }
         */
-        document.getElementById('gps-text').textContent =
-          pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5);
+        setTextIf('gps-text', pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5));
         var kmh = pos.coords.speed !== null ? pos.coords.speed * 3.6 : 0;
-        document.getElementById('move-text').textContent = kmh.toFixed(1) + ' km/h';
+        setTextIf('move-text', kmh.toFixed(1) + ' km/h');
         var v = VEHICLES[currentVehicle];
         if (!sensorRunning && kmh >= v.moveThreshKmh) startVibrationSensor();
-        // 【コメント化】記録地点に近づいた時の音声警告
-        // checkProximityWarning(pos.coords.latitude, pos.coords.longitude);
+        // 記録地点（100m以内）に近づいたら音声で警告
+        checkProximityWarning(pos.coords.latitude, pos.coords.longitude);
         /* 【コメント化】移動中（3km/h以上）のみ地図を追従、停止中はスクロール自由
         if (kmh >= 3) {
           map.easeTo({
@@ -727,7 +671,7 @@
         }
         */
       },
-      function() { document.getElementById('gps-text').textContent = 'GPS未使用（位置情報なし）'; },
+      function() { setTextIf('gps-text', 'GPS未使用（位置情報なし）'); },
       { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
     );
   }
@@ -751,13 +695,8 @@
     var now = Date.now();
     if (now - lastWarnTime < WARN_INTERVAL) return;
 
-    // Firestoreから復元したrecordsも含めて全件チェック
-    var allRecords = markers.map(function(el) { return el._record; }).filter(Boolean);
-
-    // markersが空でもallRecordsをFirestoreから直接使う
-    if (allRecords.length === 0 && window._cachedRecords) {
-      allRecords = window._cachedRecords;
-    }
+    // Firestore から読み込んだ記録＋この走行で検知した地点を全件チェック
+    var allRecords = window._cachedRecords || [];
 
     for (var i = 0; i < allRecords.length; i++) {
       var r = allRecords[i];
@@ -913,7 +852,6 @@
     vy = (vy + (ay-gravY)*dt)*DECAY;
     vz = (vz + (az-gravZ)*dt)*DECAY;
     var speed = Math.sqrt(vx*vx + vy*vy + vz*vz);
-    updateMeter(speed);
 
     var v = VEHICLES[currentVehicle];
     var now2 = Date.now();
@@ -925,8 +863,10 @@
     if (warmedUp && speed > v.threshold && now2 - lastDetect > 1000) {
       lastDetect = now2;
       lastWarnTime = now2; // 新規記録直後は近接警告をスキップ
-      // 【コメント化】位置情報のマーカー（地図への表示と Firestore への保存）
+      // 【コメント化】位置情報のマーカー（地図への表示）
       // if (currentPos) addMarker(speed, currentPos.coords.latitude, currentPos.coords.longitude);
+      // 近接警告のため、検知した地点だけ記録する
+      if (currentPos) recordDetection(speed, currentPos.coords.latitude, currentPos.coords.longitude);
       // 振動を検知 → 波に衝撃を入れる
       VibeVisual.pulse(Math.min(1, speed / (v.threshold * 2)));
       // 振動を検知 → 条件を満たせば作曲AIに依頼（届き次第再生）
@@ -941,31 +881,6 @@
       if (speed <= levels[i].max) return levels[i];
     }
     return levels[levels.length - 1];
-  }
-
-  function updateMeter(speed) {
-    var v = VEHICLES[currentVehicle];
-    var fill = document.getElementById('meter-fill');
-    fill.style.width = Math.min(speed / v.threshold * 100, 100) + '%';
-    var sv = document.getElementById('speed-val');
-    sv.textContent = speed.toFixed(3);
-    var lv = getLevel(speed);
-    if (lv) {
-      fill.style.background = lv.color;
-      sv.style.color = lv.color;
-      var badge = document.getElementById('level-badge');
-      if (badge) {
-        badge.textContent = lv.label;
-        badge.style.color = lv.color;
-        badge.style.background = lv.bg;
-        badge.style.border = '1px solid ' + lv.color;
-      }
-      var box = document.getElementById('speed-box');
-      if (box) box.style.background = lv.bg;
-    } else {
-      fill.style.background = '#bdc1c6';
-      sv.style.color = '#202124';
-    }
   }
 
   function addMarker(speed, lat, lng, savedTime, isRestore) {
@@ -1048,16 +963,19 @@
 
     // Step3: AudioContextの初期化（ユーザー操作タイミングで実行）
     initAudioContext();
-    // 【コメント化】音声警告の準備
-    // initWarningAudio();
+    // 音声警告の準備（ユーザー操作のタイミングで）
+    initWarningAudio();
 
     // オーバーレイを閉じて起動
     document.getElementById('perm-overlay').classList.add('hidden');
-    // 【コメント化】地図に保存済みの記録を復元
+    // 【コメント化】地図に保存済みの記録をマーカーで復元
     // restoreMarkers();
+    // 近接警告用に、過去に振動を検知した地点を読み込む（マーカーは出さない）
+    restoreDetectionRecords();
     // 移動を待たずに振動センサーを起動（停車中のエンジンの振動もアニメーションに反映）
     startVibrationSensor();
-    startGPS();          // 速度（km/h）表示のみ。許可されなくても動く
+    // 位置情報：振動を検知した地点の記録と近接警告に使う
+    startGPS();
     requestWakeLock();
   }
 
@@ -1237,44 +1155,8 @@
   }
 
   // ===== 振動アニメーション =====
-  var LEVEL_CLASS = ['lv-small', 'lv-mid', 'lv-large'];
-  var FOOT_ICON = ['🌱', '✦', '⚠️'];
-
-  function showVibeLevel(level, index) {
-    var badge = document.getElementById('vibe-badge');
-    var foot = document.getElementById('vibe-foot');
-    [badge, foot].forEach(function(el) {
-      el.classList.remove('lv-small', 'lv-mid', 'lv-large', 'vibe-swap');
-      void el.offsetWidth;  // アニメーションを再生し直す
-      el.classList.add(LEVEL_CLASS[index], 'vibe-swap');
-    });
-    document.getElementById('vibe-title').textContent = level.title;
-    document.getElementById('vibe-sub').textContent = level.sub;
-    document.getElementById('vibe-foot-icon').textContent = FOOT_ICON[index];
-    document.getElementById('vibe-foot-text').textContent = level.foot;
-  }
-
-  // バッジの波形アイコン（振動が大きいほど振れ幅が大きく、細かくなる）
-  var waveIconAt = 0;
-  function drawWaveIcon(intensity, levelIndex) {
-    var now = performance.now();
-    if (now - waveIconAt < 80) return;
-    waveIconAt = now;
-    var n = 26, d = '';
-    var amp = 2 + intensity * 10, freq = 0.6 + levelIndex * 0.35;
-    for (var i = 0; i < n; i++) {
-      var x = i * 58 / (n - 1);
-      var env = Math.sin(Math.PI * i / (n - 1));
-      var y = 13 + Math.sin(i * freq * 2 + now / 120) * amp * env * (0.6 + 0.4 * Math.random());
-      d += (i ? ' L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1);
-    }
-    document.getElementById('vibe-wave-path').setAttribute('d', d);
-  }
-
   VibeVisual.init({
-    canvas: document.getElementById('vibe-canvas'),
-    onLevel: showVibeLevel,
-    onFrame: drawWaveIcon
+    canvas: document.getElementById('vibe-canvas')
   });
 
   // 振動の頻度（直近1分の検知回数）→ 波の流れる速さ

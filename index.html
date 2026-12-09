@@ -9,10 +9,9 @@
   <meta name="apple-mobile-web-app-title" content="振動マップ">
   <meta name="theme-color" content="#05070f">
   <link rel="manifest" href="/manifest.json">
-  <!-- 【コメント化】地図表示（研究ではアニメーションに置き換え）
+  <!-- 地図表示（右にスクロールした2ページ目） -->
   <link rel='stylesheet' href='https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css' />
   <script src='https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js'></script>
-  -->
   <script src="/vibe-visual.js"></script>
   <script type='module'>
     import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js';
@@ -114,11 +113,32 @@
       border-radius: 6px; padding: 4px 8px; cursor: pointer; flex-shrink: 0;
     }
 
-    /* ===== 地図（コメント化） ===== */
-    /* #map { flex: 1; min-height: 0; } */
+    /* ===== 画面の切り替え（横スクロール） ===== */
+    #pager {
+      position: fixed; inset: 0; z-index: 0;
+      display: flex; overflow-x: auto; overflow-y: hidden;
+      scroll-snap-type: x mandatory; overscroll-behavior-x: contain;
+      scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    }
+    #pager::-webkit-scrollbar { display: none; }
+    .page { flex: 0 0 100%; height: 100%; position: relative; scroll-snap-align: start; scroll-snap-stop: always; }
+    #page-map { background: #05070f; }
+    .edge-swipe { position: absolute; left: 0; top: 0; bottom: 0; width: 24px; z-index: 3; touch-action: pan-x; }
+    .page-dots {
+      position: fixed; left: 50%; transform: translateX(-50%); z-index: 11;
+      bottom: calc(78px + var(--safe-bottom));
+      display: flex; gap: 8px; padding: 6px 10px; border-radius: 99px;
+      background: rgba(5, 7, 15, 0.55); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+    }
+    .page-dot { width: 8px; height: 8px; padding: 0; border-radius: 50%; border: none; background: rgba(232, 236, 244, 0.35); cursor: pointer; transition: width .25s, background .25s; }
+    .page-dot.active { width: 22px; border-radius: 99px; background: #e8ecf4; }
+
+    /* ===== 地図 ===== */
+    /* 上のヘッダーと下の音楽の操作欄に隠れないよう、その間に置く */
+    #map { position: absolute; left: 0; right: 0; top: calc(48px + env(safe-area-inset-top, 0px)); bottom: calc(72px + var(--safe-bottom)); }
 
     /* ===== 振動アニメーション ===== */
-    #stage { position: fixed; inset: 0; overflow: hidden; background: #02030a; z-index: 0; }
+    #stage { position: absolute; inset: 0; overflow: hidden; background: #02030a; }
     #vibe-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
     .demo-btn { font-size: 11px; font-weight: 700; color: var(--gm-muted); background: transparent; border: 1px solid var(--gm-border); border-radius: 99px; padding: 4px 10px; cursor: pointer; flex-shrink: 0; }
     .demo-btn.on { color: #05070f; background: #38e8ff; border-color: #38e8ff; }
@@ -275,13 +295,24 @@
 </div>
 
 <!-- ===== 地図 ===== -->
-<!-- 【コメント化】地図表示
-<div id="map"></div>
--->
-
-<!-- ===== 振動アニメーション ===== -->
-<div id="stage">
-  <canvas id="vibe-canvas" aria-label="振動に合わせて変化する光の波のアニメーション"></canvas>
+<!-- ===== 画面：右にスクロールすると地図に切り替わる ===== -->
+<div id="pager">
+  <!-- 1ページ目：振動アニメーション -->
+  <section class="page" id="page-visual" aria-label="振動アニメーション">
+    <div id="stage">
+      <canvas id="vibe-canvas" aria-label="振動に合わせて変化する光の波のアニメーション"></canvas>
+    </div>
+  </section>
+  <!-- 2ページ目：地図 -->
+  <section class="page" id="page-map" aria-label="地図">
+    <div id="map"></div>
+    <!-- 地図の上ではドラッグが地図の移動になるので、左端からスワイプして戻れるようにする -->
+    <div class="edge-swipe" aria-hidden="true"></div>
+  </section>
+</div>
+<div class="page-dots" role="tablist" aria-label="画面の切り替え">
+  <button class="page-dot active" role="tab" aria-selected="true" aria-label="アニメーション" onclick="goToPage(0)"></button>
+  <button class="page-dot" role="tab" aria-selected="false" aria-label="地図" onclick="goToPage(1)"></button>
 </div>
 
 <!-- 警告アラート -->
@@ -459,21 +490,24 @@
 
 <script>
   // ===== 地図初期化 =====
-  // 【コメント化】地図表示（研究ではアニメーションに置き換え）。戻すときは head の MapLibre と #map も戻す
-  var map = null;
-  /*
-  var map = new maplibregl.Map({
-    container: 'map',
-    style: 'https://tiles.openfreemap.org/styles/bright',
-    zoom: 15
-  });
-  map.addControl(new maplibregl.GeolocateControl({
-    positionOptions: { enableHighAccuracy: true },
-    trackUserLocation: true,
-    showUserHeading: true
-  }));
-  map.on('load', function() { restoreMarkers(); });
-  */
+  // 地図（右にスクロールした2ページ目）
+  // 地図ライブラリを読み込めない（圏外など）時も、アニメーション・警告・音楽は動かす
+  var map = null, mapReady = false;
+  if (window.maplibregl) {
+    map = new maplibregl.Map({
+      container: 'map',
+      style: 'https://tiles.openfreemap.org/styles/bright',
+      zoom: 15
+    });
+    map.addControl(new maplibregl.GeolocateControl({
+      positionOptions: { enableHighAccuracy: true },
+      trackUserLocation: true,
+      showUserHeading: true
+    }));
+    map.on('load', function() { mapReady = true; drawRecordMarkers(); });
+  } else {
+    console.warn('地図ライブラリを読み込めませんでした（地図の画面は表示されません）');
+  }
 
   // ===== 起動時にバイクモードを自動選択 =====
   // スクリプト末尾で直接呼び出す（DOMContentLoadedより確実）
@@ -541,6 +575,18 @@
     var records = await loadRecords();
     // 読み込み中にこの走行で記録した地点も残す
     window._cachedRecords = records.concat(window._cachedRecords || []);
+    drawRecordMarkers();
+  }
+
+  // 記録地点のうち、まだ地図に出していないものをマーカーにする（二重に描かない）
+  var drawnRecords = new WeakSet();
+  function drawRecordMarkers() {
+    if (!mapReady) return;
+    (window._cachedRecords || []).forEach(function(r) {
+      if (!r || drawnRecords.has(r) || r.lat === undefined || r.lng === undefined) return;
+      drawnRecords.add(r);
+      addMarker(r.speed, r.lat, r.lng, r.time, true);  // true = 描くだけ（保存しない）
+    });
   }
 
   // 振動を検知した地点を記録して Firestore に保存
@@ -548,6 +594,7 @@
     var record = { speed: speed, lat: lat, lng: lng, time: new Date().toLocaleTimeString('ja-JP') };
     if (!window._cachedRecords) window._cachedRecords = [];
     window._cachedRecords.push(record);
+    drawRecordMarkers();
     await waitFirestore();
     await window._firestore.save(currentVehicle, record);
   }
@@ -623,17 +670,17 @@
     navigator.geolocation.getCurrentPosition(
       function(pos) {
         currentPos = pos;
-        /* 【コメント化】地図の移動
-        map.setCenter([pos.coords.longitude, pos.coords.latitude]);
-        map.setZoom(16);
-        map._located = true;
-        // GeolocateControlも自動起動
-        setTimeout(function() {
-          var geolocate = document.querySelector('.maplibregl-ctrl-geolocate');
-          if (geolocate) geolocate.click();
-        }, 1000);
-        setStatus('active', '現在地取得完了 — 移動を検知するとセンサー起動');
-        */
+        if (map) {
+          map.setCenter([pos.coords.longitude, pos.coords.latitude]);
+          map.setZoom(16);
+          map._located = true;
+          // GeolocateControlも自動起動
+          setTimeout(function() {
+            var geolocate = document.querySelector('.maplibregl-ctrl-geolocate');
+            if (geolocate) geolocate.click();
+          }, 1000);
+        }
+        // setStatus('active', '現在地取得完了 — 移動を検知するとセンサー起動');
         setTextIf('gps-text', pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5));
       },
       function(err) {
@@ -648,13 +695,11 @@
     navigator.geolocation.watchPosition(
       function(pos) {
         currentPos = pos;
-        /* 【コメント化】地図の移動
-        if (!map._located) {
+        if (map && !map._located) {
           map.setCenter([pos.coords.longitude, pos.coords.latitude]);
           map.setZoom(16);
           map._located = true;
         }
-        */
         setTextIf('gps-text', pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5));
         var kmh = pos.coords.speed !== null ? pos.coords.speed * 3.6 : 0;
         setTextIf('move-text', kmh.toFixed(1) + ' km/h');
@@ -662,14 +707,13 @@
         if (!sensorRunning && kmh >= v.moveThreshKmh) startVibrationSensor();
         // 記録地点（100m以内）に近づいたら音声で警告
         checkProximityWarning(pos.coords.latitude, pos.coords.longitude);
-        /* 【コメント化】移動中（3km/h以上）のみ地図を追従、停止中はスクロール自由
-        if (kmh >= 3) {
+        // 移動中（3km/h以上）のみ地図を追従、停止中はスクロール自由
+        if (map && kmh >= 3) {
           map.easeTo({
             center: [pos.coords.longitude, pos.coords.latitude],
             duration: 500
           });
         }
-        */
       },
       function() { setTextIf('gps-text', 'GPS未使用（位置情報なし）'); },
       { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
@@ -863,9 +907,7 @@
     if (warmedUp && speed > v.threshold && now2 - lastDetect > 1000) {
       lastDetect = now2;
       lastWarnTime = now2; // 新規記録直後は近接警告をスキップ
-      // 【コメント化】位置情報のマーカー（地図への表示）
-      // if (currentPos) addMarker(speed, currentPos.coords.latitude, currentPos.coords.longitude);
-      // 近接警告のため、検知した地点だけ記録する
+      // 検知した地点を記録（Firestore に保存し、地図にマーカーを出す）
       if (currentPos) recordDetection(speed, currentPos.coords.latitude, currentPos.coords.longitude);
       // 振動を検知 → 波に衝撃を入れる
       VibeVisual.pulse(Math.min(1, speed / (v.threshold * 2)));
@@ -968,9 +1010,7 @@
 
     // オーバーレイを閉じて起動
     document.getElementById('perm-overlay').classList.add('hidden');
-    // 【コメント化】地図に保存済みの記録をマーカーで復元
-    // restoreMarkers();
-    // 近接警告用に、過去に振動を検知した地点を読み込む（マーカーは出さない）
+    // 過去に振動を検知した地点を読み込む（近接警告と地図のマーカーに使う）
     restoreDetectionRecords();
     // 移動を待たずに振動センサーを起動（停車中のエンジンの振動もアニメーションに反映）
     startVibrationSensor();
@@ -1163,6 +1203,38 @@
   setInterval(function() {
     VibeVisual.setTempo(VibeMusic.getState().summary.eventsPerMin);
   }, 1000);
+
+  // ===== 画面の切り替え（右にスクロールすると地図） =====
+  var pager = document.getElementById('pager');
+  var currentPage = 0;
+
+  function goToPage(i) {
+    pager.scrollTo({ left: i * pager.clientWidth, behavior: 'smooth' });
+  }
+
+  function onPagerScroll() {
+    var w = pager.clientWidth || 1;
+    var page = Math.round(pager.scrollLeft / w);
+    if (page !== currentPage) {
+      currentPage = page;
+      document.querySelectorAll('.page-dot').forEach(function(dot, i) {
+        dot.classList.toggle('active', i === page);
+        dot.setAttribute('aria-selected', i === page ? 'true' : 'false');
+      });
+      if (page === 1 && map) map.resize();
+    }
+    // 地図だけが見えている間はアニメーションを止めて電池を節約（少しでも見えていれば動かす）
+    if (pager.scrollLeft >= w - 2) VibeVisual.stop();
+    else if (!document.hidden) VibeVisual.start();
+  }
+  pager.addEventListener('scroll', onPagerScroll, { passive: true });
+  document.addEventListener('visibilitychange', function() {
+    if (!document.hidden && currentPage === 1) VibeVisual.stop();
+  });
+  // 画面の向きや大きさが変わっても、今のページに合わせ直す
+  window.addEventListener('resize', function() {
+    pager.scrollLeft = currentPage * pager.clientWidth;
+  });
 
   // センサーがない PC などで、小→中→大を自動で見せる
   function toggleVisualDemo() {

@@ -1,34 +1,32 @@
-# 振動検知マップ
+# music-proxy（Cloudflare Workers）
 
-バイク（車）の振動を検知して地図に記録し、記録地点に近づくと音声で警告する Web アプリ（PWA）です。
-振動の「頻度」と「大きさ」から作曲AI（Mureka / Suno）で曲を作り、届き次第再生します。
+アプリ（index.html）から作曲AI（Mureka / Suno）を呼ぶときに、API キーをブラウザに置かないための中継です。
+Cloudflare の無料プランで動きます。
 
-## 機能
+## デプロイ
 
-- 振動検知と位置の記録（Firestore に保存）
-- 記録地点の 100m 以内で音声警告（警告中は曲を一時停止）
-- 振動から作曲
-  - 頻度：直近 1 分の検知回数（回/分）→ テンポ（80〜160 BPM）、揺れの周波数（Hz）→ 音色
-  - 大きさ：平均と最大の揺れ → 曲調（穏やか / ノリ / 激しい）
-  - 振動を検知すると作曲を依頼し、再生できる URL が届いた時点で再生
+```bash
+cd music-proxy
+npx wrangler login
+npx wrangler secret put MUREKA_API_KEY   # Mureka の API キー（platform.mureka.ai で作成）
+npx wrangler secret put APP_TOKEN        # 任意の合言葉（推奨。アプリの⚙にも同じ値を入れる）
+# Suno も使う場合だけ
+# npx wrangler secret put SUNO_API_KEY
+npx wrangler deploy
+```
 
-## 作曲AIの設定
+`wrangler.toml` の `ALLOWED_ORIGINS` に、アプリを公開している URL（例 `https://xxxx.web.app`）を入れておくと、
+他のサイトからこのプロキシを使われにくくなります。
 
-既定は Mureka の公式 API（`https://api.mureka.ai`）の BGM（インスト）生成です。
-⚙ の「作曲AI」で Suno（互換 API）にも切り替えられます。
+デプロイ後に表示される `https://music-proxy.<アカウント>.workers.dev` を、アプリの
+「🎵 → ⚙ → プロキシURL」に入れて保存します。
 
-1. platform.mureka.ai で API キーを作成する（Web 版の会員・クレジットとは別の、API 用のチャージが必要）
-2. `music-proxy/` を Cloudflare Workers にデプロイする（手順は `music-proxy/README.md`）
-3. アプリ下部の「🎵」を ON → 「⚙」でプロキシ URL（とアプリトークン）を入れて保存
-4. 「今すぐ作曲」で動作確認
+## エンドポイント
 
-自分の端末だけで試す場合は、⚙ の「直接接続」に API キーを入れても動きます（キーはその端末の中だけに保存）。
-
-## ファイル
-
-| ファイル | 内容 |
-|---|---|
-| `index.html` | アプリ本体（地図・振動検知・音声警告・作曲 UI） |
-| `vibe-music.js` | 振動の集計、曲調の決定、作曲AIへの依頼・ポーリング・再生 |
-| `music-proxy/` | API キーを隠すための Cloudflare Worker（Mureka / Suno 両対応） |
-| `sw.js` / `manifest.json` | PWA 設定 |
+| メソッド | パス | 中継先 |
+|---|---|---|
+| POST | `/generate?provider=mureka` | `{MUREKA_API_BASE}/v1/instrumental/generate` |
+| GET | `/status?provider=mureka&taskId=...` | `{MUREKA_API_BASE}/v1/instrumental/query/{taskId}` |
+| POST | `/generate?provider=suno` | `{SUNO_API_BASE}/api/v1/generate` |
+| GET | `/status?provider=suno&taskId=...` | `{SUNO_API_BASE}/api/v1/generate/record-info` |
+| POST | `/callback` | Suno からの完了通知を受けるだけ（アプリはポーリング） |

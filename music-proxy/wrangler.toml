@@ -1,9 +1,0 @@
-name = "music-proxy"
-main = "worker.js"
-compatibility_date = "2025-06-01"
-
-[vars]
-MUREKA_API_BASE = "https://api.mureka.ai"
-SUNO_API_BASE = "https://api.sunoapi.org"
-# アプリを公開している URL をカンマ区切りで（空なら全 Origin を許可）
-ALLOWED_ORIGINS = ""
